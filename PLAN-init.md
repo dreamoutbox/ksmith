@@ -109,14 +109,14 @@ ksmith/
 - Done when: a client configured with the generated cert + SCRAM credentials can
   connect; an unauthenticated/wrong-password client is rejected.
 
-### Phase 5: `kafka-tail` — reusable consumer library crate [STATUS: TODO]
+### Phase 5: `kafka-tail` — reusable consumer library crate [STATUS: DONE]
 - Goal: standalone library (usable outside this workspace) for fetching messages.
 - Tasks:
-  - [ ] Public API: `from_beginning()`, `from_offset(partition, offset)`,
+  - [x] Public API: `from_beginning()`, `from_offset(partition, offset)`,
         `from_committed(group)`, `latest()`, with `max_messages`/`timeout` options
-  - [ ] Built on `rdkafka` consumer, exposing a clean async iterator/stream API
-  - [ ] Unit tests with a mocked/local broker; doc comments + crate-level docs
-  - [ ] Published internally as a workspace member with its own independent
+  - [x] Built on `rdkafka` consumer, exposing a clean async iterator/stream API
+  - [x] Unit tests with a mocked/local broker; doc comments + crate-level docs
+  - [x] Published internally as a workspace member with its own independent
         `Cargo.toml` (versioned separately so it can be extracted/published later)
 - Done when: `cargo test -p kafka-tail` passes; a tiny example in its own `examples/`
   dir fetches messages from a local broker using each offset mode.
