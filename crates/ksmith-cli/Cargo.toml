@@ -1,0 +1,35 @@
+[package]
+name = "ksmith-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ksmith"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dialoguer.workspace = true
+futures.workspace = true
+kafka-tail.workspace = true
+ksmith-admin.workspace = true
+ksmith-auth.workspace = true
+ksmith-backup.workspace = true
+ksmith-config.workspace = true
+ksmith-swarm.workspace = true
+rdkafka.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
