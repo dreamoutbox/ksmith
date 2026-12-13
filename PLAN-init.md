@@ -177,16 +177,16 @@ ksmith/
 - Done when: a generated schedule entry runs `ksmith backup create` unattended and
   produces a timestamped bundle with no stdin interaction required.
 
-### Phase 11: Dev environment — DIND swarm + rustfs + examples [STATUS: TODO]
+### Phase 11: Dev environment — DIND swarm + rustfs + examples [STATUS: DONE]
 - Goal: full local dev loop without real VPSes.
 - Tasks:
-  - [ ] `dev/docker-compose.dind.yml`: 3 Docker-in-Docker nodes forming a swarm
-  - [ ] `dev/docker-compose.rustfs.yml`: rustfs S3-compatible endpoint for the `s3`
+  - [x] `dev/docker-compose.dind.yml`: 3 Docker-in-Docker nodes forming a swarm
+  - [x] `dev/docker-compose.rustfs.yml`: rustfs S3-compatible endpoint for the `s3`
         OpenDAL backend
-  - [ ] `dev/examples/producer.rs` / `consumer.rs`: standalone example binaries (using
+  - [x] `dev/examples/producer.rs` / `consumer.rs`: standalone example binaries (using
         `kafka-tail` + a producer helper) connecting to the dev cluster with sample
         SASL_SSL credentials
-  - [ ] README in `dev/` describing the up/down flow
+  - [x] README in `dev/` describing the up/down flow
 - Done when: `docker compose -f dev/docker-compose.dind.yml up` gives a 3-node swarm
   that `ksmith init` (pointed at it) can deploy Kafka onto; example producer/consumer
   round-trip a message against it; S3 backend backup/restore works against rustfs.

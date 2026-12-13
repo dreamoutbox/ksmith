@@ -1,2 +1,58 @@
-# Placeholder 3-node Docker-in-Docker Swarm compose (implemented in Phase 11)
-services: {}
+services:
+  swarm-manager:
+    image: docker:27-dind
+    hostname: swarm-manager
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    ports:
+      - "2375:2375"
+    volumes:
+      - swarm_manager_data:/var/lib/docker
+    networks:
+      - ksmith-dev-dind
+
+  swarm-worker-1:
+    image: docker:27-dind
+    hostname: swarm-worker-1
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - swarm_worker_1_data:/var/lib/docker
+    networks:
+      - ksmith-dev-dind
+
+  swarm-worker-2:
+    image: docker:27-dind
+    hostname: swarm-worker-2
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - swarm_worker_2_data:/var/lib/docker
+    networks:
+      - ksmith-dev-dind
+
+  swarm-init:
+    image: docker:27-cli
+    depends_on:
+      - swarm-manager
+      - swarm-worker-1
+      - swarm-worker-2
+    volumes:
+      - ./scripts/init-dind-swarm.sh:/usr/local/bin/init-dind-swarm.sh:ro
+    entrypoint:
+      - /usr/local/bin/init-dind-swarm.sh
+    restart: "no"
+    networks:
+      - ksmith-dev-dind
+
+volumes:
+  swarm_manager_data:
+  swarm_worker_1_data:
+  swarm_worker_2_data:
+
+networks:
+  ksmith-dev-dind:
+    driver: bridge
