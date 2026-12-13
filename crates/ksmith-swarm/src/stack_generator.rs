@@ -859,6 +859,11 @@ fn compose_service(
     }
 }
 
+const HEALTHCHECK_INTERVAL: &str = "15s";
+const HEALTHCHECK_TIMEOUT: &str = "20s";
+const HEALTHCHECK_RETRIES: u32 = 10;
+const HEALTHCHECK_START_PERIOD: &str = "45s";
+
 fn broker_healthcheck(broker_port: u16, auth_enabled: bool) -> ComposeHealthcheck {
     let mut test = vec![
         "CMD".to_string(),
@@ -872,10 +877,10 @@ fn broker_healthcheck(broker_port: u16, auth_enabled: bool) -> ComposeHealthchec
     }
     ComposeHealthcheck {
         test,
-        interval: "10s".to_string(),
-        timeout: "5s".to_string(),
-        retries: 10,
-        start_period: "20s".to_string(),
+        interval: HEALTHCHECK_INTERVAL.to_string(),
+        timeout: HEALTHCHECK_TIMEOUT.to_string(),
+        retries: HEALTHCHECK_RETRIES,
+        start_period: HEALTHCHECK_START_PERIOD.to_string(),
     }
 }
 
@@ -889,10 +894,10 @@ fn controller_healthcheck(controller_port: u16) -> ComposeHealthcheck {
             "describe".to_string(),
             "--status".to_string(),
         ],
-        interval: "10s".to_string(),
-        timeout: "5s".to_string(),
-        retries: 10,
-        start_period: "20s".to_string(),
+        interval: HEALTHCHECK_INTERVAL.to_string(),
+        timeout: HEALTHCHECK_TIMEOUT.to_string(),
+        retries: HEALTHCHECK_RETRIES,
+        start_period: HEALTHCHECK_START_PERIOD.to_string(),
     }
 }
 

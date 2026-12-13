@@ -1,6 +1,6 @@
 # ksmith
 
-Deploy and manage KRaft-mode Apache Kafka clusters on Docker Swarm (single-node and multi-node) from a single CLI:
+Easily deploy and manage Kafka clusters on Docker Swarm (single-node and multi-node) from a simple CLI:
 
 - **Cluster & Node Lifecycle**: Initialize (`ksmith init`) and scale (`ksmith node add/remove`) KRaft-mode Kafka 4.4.x stacks on Docker Swarm, with optional split-horizon external listeners (`--external-addrs`).
 - **Security**: Automated TLS certificate generation and `SASL_SSL` (`SCRAM-SHA-512`) user management (`ksmith auth`).

@@ -1,0 +1,3 @@
+<PUBLIC-IP-NODE-1>  <PRIVATE-IP-NODE-1>  vps-test/keys/id_ed25519
+<PUBLIC-IP-NODE-2>  <PRIVATE-IP-NODE-2>  vps-test/keys/id_ed25519
+<PUBLIC-IP-NODE-3>  <PRIVATE-IP-NODE-3>  vps-test/keys/id_ed25519
