@@ -2,12 +2,14 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use std::path::Path;
+
 use ksmith_config::{ClusterConfig, NodeConfig, NodeRole};
 use ksmith_swarm::{
-    CommandFuture, CommandOutput, CommandRunner, ENTRYPOINT_SCRIPT_FILENAME,
+    CommandFuture, CommandOutput, CommandRunner, ENTRYPOINT_SCRIPT_FILENAME, NODE_HOST_LABEL_KEY,
     STACK_COMPOSE_FILENAME, SwarmError, SwarmState, add_node, controller_directory_id,
-    detect_swarm_state, generate_stack, health_check_brokers_with_retries, init_swarm,
-    remove_node, write_stack_files,
+    detect_swarm_state, generate_stack, generate_stack_for_dir, health_check_brokers_with_retries,
+    init_swarm, label_swarm_node, list_swarm_nodes, remove_node, write_stack_files,
 };
 use serde_yaml::Value;
 use tempfile::TempDir;
@@ -541,17 +543,120 @@ fn sasl_ssl_stack_configures_pem_certs_scram_and_mounts() {
         Some("${KSMITH_SASL_PASSWORD:-}")
     );
 
-    let volumes = svc["volumes"].as_sequence().expect("volumes");
+    let configs = svc["configs"].as_sequence().expect("service configs");
     assert!(
-        volumes
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|v| v == "./certs:/etc/kafka/certs:ro")
+        configs.iter().any(|entry| {
+            entry["source"].as_str() == Some("kafka_entrypoint")
+                && entry["target"].as_str() == Some("/usr/local/bin/kafka-entrypoint.sh")
+        }),
+        "service must mount kafka_entrypoint via Swarm config"
     );
+    assert!(
+        configs.iter().any(|entry| {
+            entry["source"].as_str() == Some("kafka_ca_cert")
+                && entry["target"].as_str() == Some("/etc/kafka/certs/ca.crt")
+        }),
+        "service must mount kafka_ca_cert via Swarm config"
+    );
+
+    let secrets = svc["secrets"].as_sequence().expect("service secrets");
+    assert!(
+        secrets.iter().any(|entry| {
+            entry["source"].as_str() == Some("kafka_broker_pem")
+                && entry["target"].as_str() == Some("/etc/kafka/certs/broker.pem")
+        }),
+        "service must mount kafka_broker_pem via Swarm secret"
+    );
+
+    assert_eq!(
+        yaml["configs"]["kafka_ca_cert"]["file"].as_str(),
+        Some("./certs/ca.crt")
+    );
+    assert_eq!(
+        yaml["secrets"]["kafka_broker_pem"]["file"].as_str(),
+        Some("./certs/broker.pem")
+    );
+
+    let volumes = svc["volumes"].as_sequence().expect("volumes");
+    assert_eq!(volumes.len(), 1, "only named data volume should be mounted");
     assert!(generated.entrypoint_script.contains("--add-scram"));
     assert!(
         generated
             .entrypoint_script
             .contains("listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config")
+    );
+}
+
+#[test]
+fn generate_stack_for_dir_computes_relative_cert_paths_and_host_placement() {
+    let hosts = vec![
+        "10.0.0.1".to_string(),
+        "10.0.0.2".to_string(),
+        "10.0.0.3".to_string(),
+    ];
+    let mut config = ClusterConfig::default_multi_node("dev-cluster", &hosts).expect("3-node");
+    config.auth.enabled = true;
+    config.auth.cert_dir = Path::new("./dev/workspace/ksmith-certs").to_path_buf();
+
+    let generated =
+        generate_stack_for_dir(&config, Path::new("./dev/workspace/ksmith-stack")).expect("stack");
+    let yaml: Value = serde_yaml::from_str(&generated.compose_yaml).expect("valid yaml");
+
+    assert_eq!(
+        yaml["configs"]["kafka_ca_cert"]["file"].as_str(),
+        Some("../ksmith-certs/ca.crt")
+    );
+    assert_eq!(
+        yaml["secrets"]["kafka_broker_pem"]["file"].as_str(),
+        Some("../ksmith-certs/broker.pem")
+    );
+
+    let broker_1 = &yaml["services"]["broker-1"];
+    assert_eq!(
+        broker_1["ports"][0]["mode"].as_str(),
+        Some("host"),
+        "multi-node broker must publish port in host mode to avoid ingress collisions"
+    );
+    assert_eq!(
+        broker_1["deploy"]["placement"]["constraints"][0].as_str(),
+        Some("node.labels.ksmith.host == 10.0.0.1")
+    );
+}
+
+#[tokio::test]
+async fn list_swarm_nodes_and_label_swarm_node_parse_and_update() {
+    let runner = MockCommandRunner::new().with_rule(|program, args| {
+        if program == "docker" && args == ["node", "ls", "-q"] {
+            return Some(ok_out("id-1\nid-2\nid-3\n"));
+        }
+        if program == "docker" && args.first() == Some(&"node") && args.get(1) == Some(&"inspect") {
+            return Some(ok_out(
+                "id-1 swarm-manager 10.0.0.1\nid-2 swarm-worker-1 10.0.0.2\nid-3 swarm-worker-2 10.0.0.3\n",
+            ));
+        }
+        None
+    });
+
+    let nodes = list_swarm_nodes(&runner).await.expect("list swarm nodes");
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes[0].matches_host("swarm-manager"));
+    assert!(nodes[0].matches_host("10.0.0.1"));
+    assert!(nodes[1].matches_host("10.0.0.2"));
+    assert!(!nodes[1].matches_host("10.0.0.3"));
+
+    label_swarm_node(&runner, "id-2", NODE_HOST_LABEL_KEY, "10.0.0.2")
+        .await
+        .expect("label node");
+
+    let lines: Vec<String> = runner
+        .commands()
+        .into_iter()
+        .map(|cmd| cmd.as_line())
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "docker node update --label-add ksmith.host=10.0.0.2 id-2"),
+        "expected node label update, got: {lines:?}"
     );
 }

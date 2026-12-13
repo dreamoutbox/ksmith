@@ -1,3 +1,5 @@
+name: ksmith-dind
+
 services:
   swarm-manager:
     image: docker:27-dind
@@ -7,10 +9,13 @@ services:
       DOCKER_TLS_CERTDIR: ""
     ports:
       - "2375:2375"
+      - "9092:9092"
     volumes:
       - swarm_manager_data:/var/lib/docker
+      - ./workspace:/workspace
     networks:
-      - ksmith-dev-dind
+      ksmith-dev-dind:
+        ipv4_address: 10.0.0.1
 
   swarm-worker-1:
     image: docker:27-dind
@@ -20,8 +25,10 @@ services:
       DOCKER_TLS_CERTDIR: ""
     volumes:
       - swarm_worker_1_data:/var/lib/docker
+      - ./workspace:/workspace
     networks:
-      - ksmith-dev-dind
+      ksmith-dev-dind:
+        ipv4_address: 10.0.0.2
 
   swarm-worker-2:
     image: docker:27-dind
@@ -31,22 +38,10 @@ services:
       DOCKER_TLS_CERTDIR: ""
     volumes:
       - swarm_worker_2_data:/var/lib/docker
+      - ./workspace:/workspace
     networks:
-      - ksmith-dev-dind
-
-  swarm-init:
-    image: docker:27-cli
-    depends_on:
-      - swarm-manager
-      - swarm-worker-1
-      - swarm-worker-2
-    volumes:
-      - ./scripts/init-dind-swarm.sh:/usr/local/bin/init-dind-swarm.sh:ro
-    entrypoint:
-      - /usr/local/bin/init-dind-swarm.sh
-    restart: "no"
-    networks:
-      - ksmith-dev-dind
+      ksmith-dev-dind:
+        ipv4_address: 10.0.0.3
 
 volumes:
   swarm_manager_data:
@@ -56,3 +51,7 @@ volumes:
 networks:
   ksmith-dev-dind:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 10.0.0.0/24
+          gateway: 10.0.0.254

@@ -13,8 +13,9 @@ use ksmith_config::{
     validate_cluster_config,
 };
 use ksmith_swarm::{
-    STACK_COMPOSE_FILENAME, ShellCommandRunner, deploy_stack, fetch_join_token, generate_stack,
-    health_check_brokers, init_swarm, join_swarm, write_stack_files,
+    NODE_HOST_LABEL_KEY, STACK_COMPOSE_FILENAME, ShellCommandRunner, deploy_stack_with_env,
+    fetch_join_token, generate_stack_for_dir, health_check_brokers, init_swarm, join_swarm,
+    label_swarm_node, list_swarm_nodes, write_stack_files,
 };
 
 const DEFAULT_CLUSTER_NAME: &str = "ksmith-cluster";
@@ -138,11 +139,15 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
     configure_backup_schedule(&mut config, &args)?;
     config.save_if_absent(&args.config, args.force)?;
 
-    let generated = generate_stack(&config)?;
+    let generated = generate_stack_for_dir(&config, &args.stack_dir)?;
     write_stack_files(&args.stack_dir, &generated)?;
 
     if !args.dry_run && !args.no_deploy {
-        deploy_cluster(&config, &args).await?;
+        let deploy_password = args
+            .admin_password
+            .as_deref()
+            .or(generated_admin_pw.as_deref());
+        deploy_cluster(&config, &args, deploy_password).await?;
     }
 
     let installed_cron = apply_backup_schedule(&config, &args)?;
@@ -245,25 +250,56 @@ fn apply_backup_schedule(
     Ok(Some((entry, true)))
 }
 
-async fn deploy_cluster(config: &ClusterConfig, args: &InitArgs) -> anyhow::Result<()> {
+async fn deploy_cluster(
+    config: &ClusterConfig,
+    args: &InitArgs,
+    deploy_password: Option<&str>,
+) -> anyhow::Result<()> {
     let runner = ShellCommandRunner;
     init_swarm(&runner, args.advertise_addr.as_deref()).await?;
 
     if config.nodes.len() > 1 {
+        let mut swarm_nodes = list_swarm_nodes(&runner).await?;
         let manager_host = args
             .advertise_addr
             .as_deref()
             .unwrap_or(config.nodes[0].host.as_str());
         let manager_addr = format!("{manager_host}:{SWARM_MANAGER_PORT}");
 
+        let mut joined_any = false;
         for node in config.nodes.iter().skip(1) {
+            if swarm_nodes.iter().any(|existing| existing.matches_host(&node.host)) {
+                continue;
+            }
             let token = fetch_join_token(&runner, node.role).await?;
             join_swarm(&runner, &node.host, &manager_addr, &token).await?;
+            joined_any = true;
+        }
+
+        if joined_any {
+            swarm_nodes = list_swarm_nodes(&runner).await?;
+        }
+
+        for node in &config.nodes {
+            let Some(swarm_node) = swarm_nodes
+                .iter()
+                .find(|existing| existing.matches_host(&node.host))
+            else {
+                bail!(
+                    "configured node '{}' was not found among active Docker Swarm nodes",
+                    node.host
+                );
+            };
+            label_swarm_node(&runner, &swarm_node.id, NODE_HOST_LABEL_KEY, &node.host).await?;
         }
     }
 
     let compose_path = args.stack_dir.join(STACK_COMPOSE_FILENAME);
-    deploy_stack(&runner, &config.cluster_name, &compose_path).await?;
+    let mut deploy_envs: Vec<(&str, &str)> = Vec::new();
+    if let Some(password) = deploy_password {
+        deploy_envs.push((SASL_PASSWORD_ENV, password));
+    }
+    deploy_stack_with_env(&runner, &config.cluster_name, &compose_path, &deploy_envs).await?;
     health_check_brokers(&runner, &config.cluster_name, config.broker_nodes().len()).await?;
 
     Ok(())

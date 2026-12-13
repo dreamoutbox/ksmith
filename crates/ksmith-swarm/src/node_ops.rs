@@ -4,8 +4,9 @@ use ksmith_config::{ClusterConfig, NodeConfig, NodeRole, validate_cluster_config
 
 use crate::{
     CommandRunner, STACK_COMPOSE_FILENAME, SwarmError, add_controller, broker_process_node_id,
-    controller_directory_id, deploy_stack, drain_and_remove_node, fetch_join_token, generate_stack,
-    join_swarm, reassign_partitions_off_broker, remove_controller, write_stack_files,
+    controller_directory_id, deploy_stack, drain_and_remove_node, fetch_join_token,
+    generate_stack_for_dir, join_swarm, reassign_partitions_off_broker, remove_controller,
+    write_stack_files,
 };
 
 const SWARM_MANAGER_PORT: u16 = 2377;
@@ -77,7 +78,7 @@ pub async fn add_node(
         validate_cluster_config(&candidate)?;
     }
 
-    let generated = generate_stack(&candidate)?;
+    let generated = generate_stack_for_dir(&candidate, stack_dir)?;
 
     if !dry_run {
         let manager_node = config
@@ -196,7 +197,7 @@ pub async fn remove_node(
         )));
     }
 
-    let generated = generate_stack(&candidate)?;
+    let generated = generate_stack_for_dir(&candidate, stack_dir)?;
 
     if !dry_run {
         if target.role.is_broker() {

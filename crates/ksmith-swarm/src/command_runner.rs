@@ -68,6 +68,20 @@ pub trait CommandRunner: Send + Sync {
     /// - `program`: executable name or path to invoke.
     /// - `args`: argument slice passed verbatim to the child process.
     fn run<'a>(&'a self, program: &'a str, args: &'a [&'a str]) -> CommandFuture<'a>;
+
+    /// Executes `program` with `args` and extra `envs` injected into the child process.
+    ///
+    /// - `program`: executable name or path to invoke.
+    /// - `args`: argument slice passed verbatim to the child process.
+    /// - `envs`: key-value environment variable pairs to add to the child process.
+    fn run_with_env<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        _envs: &'a [(&'a str, &'a str)],
+    ) -> CommandFuture<'a> {
+        self.run(program, args)
+    }
 }
 
 /// Production [`CommandRunner`] backed by `tokio::process::Command`.
@@ -88,12 +102,26 @@ pub struct ShellCommandRunner;
 
 impl CommandRunner for ShellCommandRunner {
     fn run<'a>(&'a self, program: &'a str, args: &'a [&'a str]) -> CommandFuture<'a> {
+        self.run_with_env(program, args, &[])
+    }
+
+    fn run_with_env<'a>(
+        &'a self,
+        program: &'a str,
+        args: &'a [&'a str],
+        envs: &'a [(&'a str, &'a str)],
+    ) -> CommandFuture<'a> {
         let program_owned = program.to_string();
         let args_owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+        let envs_owned: Vec<(String, String)> = envs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
 
         Box::pin(async move {
             let output = Command::new(&program_owned)
                 .args(&args_owned)
+                .envs(envs_owned)
                 .output()
                 .await
                 .map_err(|source| SwarmError::CommandSpawn {
@@ -132,7 +160,34 @@ pub async fn run_checked(
     program: &str,
     args: &[&str],
 ) -> Result<CommandOutput, SwarmError> {
-    let output = runner.run(program, args).await?;
+    run_checked_with_env(runner, program, args, &[]).await
+}
+
+/// Executes a command with extra environment variables and returns [`SwarmError::CommandFailed`] on non-zero exit.
+///
+/// - `runner`: command execution backend.
+/// - `program`: executable name to invoke.
+/// - `args`: command-line arguments passed to `program`.
+/// - `envs`: extra key-value environment variables injected into the child process.
+///
+/// # Example
+/// ```no_run
+/// use ksmith_swarm::{ShellCommandRunner, run_checked_with_env};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// let out = run_checked_with_env(&runner, "env", &[], &[("FOO", "bar")]).await?;
+/// assert!(out.stdout.contains("FOO=bar"));
+/// # Ok(())
+/// # }
+/// ```
+pub async fn run_checked_with_env(
+    runner: &dyn CommandRunner,
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Result<CommandOutput, SwarmError> {
+    let output = runner.run_with_env(program, args, envs).await?;
     if output.is_success() {
         return Ok(output);
     }

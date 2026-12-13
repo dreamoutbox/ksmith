@@ -1,51 +1,63 @@
 # ksmith Local Dev Environment
 
 Local development stack for exercising `ksmith` without external VPS instances:
-- `dev/docker-compose.dind.yml`: 3-node Docker-in-Docker Swarm (`swarm-manager`, `swarm-worker-1`, `swarm-worker-2`) initialized by `swarm-init`.
+- `dev/docker-compose.dind.yml`: 3-node Docker-in-Docker Swarm (`swarm-manager`, `swarm-worker-1`, `swarm-worker-2`) with `./dev/workspace` mounted to `/workspace` in every node.
 - `dev/docker-compose.rustfs.yml`: `rustfs/rustfs:latest` S3-compatible object store for OpenDAL backup/restore testing.
 - `dev/examples/`: Standalone `producer` and `consumer` example binaries (`ksmith-dev-examples`).
 
 All commands below assume you run them from the repository root (`./`).
 
-## 1. Start the 3-node DIND Swarm
+## 1. Start DIND Swarm + rustfs
 
 ```bash
-./scripts/dind-up.sh
+./scripts/compose-up.sh
 ```
 
-Wait for `swarm-init` to finish joining all nodes, then verify the swarm via the exposed manager socket:
+This starts the 3 DIND nodes and `rustfs`, then runs `./scripts/swarm-init.sh` to initialize the Swarm and join both workers. Verify the swarm via the exposed manager socket:
 
 ```bash
-docker compose -f dev/docker-compose.dind.yml logs swarm-init
 DOCKER_HOST=tcp://localhost:2375 docker node ls
+```
+
+To re-run swarm initialization standalone:
+
+```bash
+./scripts/swarm-init.sh
+```
+
+To reset the Docker Swarm and clear all DIND volume data and generated files in `dev/workspace/`:
+
+```bash
+./scripts/swarm-reset.sh
 ```
 
 ## 2. Deploy Kafka onto the DIND Swarm with `ksmith init`
 
-Point `DOCKER_HOST` at the DIND swarm manager (`tcp://localhost:2375`) when running `ksmith init`:
+Write `ksmith.toml`, stack files, and certs into `dev/workspace/` (mounted at `/workspace` on all 3 Swarm nodes so you can inspect them directly in your IDE):
 
 ```bash
 DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli -- init \
+  --config ./dev/workspace/ksmith.toml \
+  --stack-dir ./dev/workspace/ksmith-stack \
+  --cert-dir ./dev/workspace/ksmith-certs \
   --cluster-name dev-cluster \
-  --nodes swarm-manager:controller,swarm-worker-1:broker,swarm-worker-2:broker \
-  --advertise-addr swarm-manager \
+  --nodes 10.0.0.1,10.0.0.2,10.0.0.3 \
+  --advertise-addr 10.0.0.1 \
   --enable-auth
 ```
 
-If you want to inspect the generated `ksmith.toml` and stack files without deploying, pass `--dry-run`.
+Omitting `:role` defaults each node to `combined` (controller + broker), giving the 3-controller KRaft quorum required for multi-node clusters. If you want to inspect the generated `ksmith.toml` and stack files without deploying, pass `--dry-run`.
 
-## 3. Start rustfs (S3-Compatible Object Storage)
+## 3. Configure rustfs (S3-Compatible Object Storage)
 
-```bash
-./scripts/rustfs-up.sh
-```
+`rustfs` is already started by `./scripts/compose-up.sh`:
 
 - S3 API endpoint: `http://localhost:9000`
 - Web console: `http://localhost:9001`
 - Access key: `rustfs`
 - Secret key: `rustfs`
 
-Create a bucket (for example `kafka-backups`) in the console or via an S3 client, then configure `[backup]` in `./ksmith.toml` to point at `rustfs`:
+Create a bucket (for example `kafka-backups`) in the console or via an S3 client, then configure `[backup]` in `./dev/workspace/ksmith.toml` to point at `rustfs`:
 
 ```toml
 [backup]
@@ -79,7 +91,7 @@ With SASL_SSL (`SCRAM-SHA-512`):
 ```bash
 export BOOTSTRAP_SERVERS=localhost:9092
 export KAFKA_TOPIC=dev-events
-export KAFKA_CA_CERT=./ksmith-certs/ca.crt
+export KAFKA_CA_CERT=./dev/workspace/ksmith-certs/ca.crt
 export KAFKA_SASL_USERNAME=admin
 export KAFKA_SASL_PASSWORD=your-password
 
@@ -103,6 +115,5 @@ Supported environment variables:
 ## 5. Tear Down
 
 ```bash
-./scripts/dind-down.sh
-./scripts/rustfs-down.sh
+./scripts/compose-down.sh
 ```

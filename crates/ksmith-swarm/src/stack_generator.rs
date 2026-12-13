@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ksmith_config::{ClusterConfig, NodeConfig, NodeRole};
 use serde::Serialize;
 
-use crate::SwarmError;
+use crate::{NODE_HOST_LABEL_KEY, SwarmError};
 
 /// Default filename for the generated Docker Swarm stack compose file.
 pub const STACK_COMPOSE_FILENAME: &str = "kafka-stack.yml";
@@ -15,11 +15,20 @@ pub const STACK_COMPOSE_FILENAME: &str = "kafka-stack.yml";
 /// Default filename for the mounted container bootstrap script.
 pub const ENTRYPOINT_SCRIPT_FILENAME: &str = "kafka-entrypoint.sh";
 
+const COMPOSE_SCHEMA_VERSION: &str = "3.8";
+const ENTRYPOINT_CONFIG_NAME: &str = "kafka_entrypoint";
+const CA_CERT_CONFIG_NAME: &str = "kafka_ca_cert";
+const BROKER_PEM_SECRET_NAME: &str = "kafka_broker_pem";
 const CONTAINER_ENTRYPOINT_PATH: &str = "/usr/local/bin/kafka-entrypoint.sh";
 const CONTAINER_CERTS_DIR: &str = "/etc/kafka/certs";
+const CONTAINER_CA_CERT_PATH: &str = "/etc/kafka/certs/ca.crt";
+const CONTAINER_BROKER_PEM_PATH: &str = "/etc/kafka/certs/broker.pem";
+const CONTAINER_CLIENT_PROPS_PATH: &str = "/tmp/client.properties";
 const KAFKA_DATA_DIR: &str = "/var/lib/kafka/data";
 const STACK_NETWORK_NAME: &str = "ksmith-net";
 const COMBINED_BROKER_ID_OFFSET: u32 = 1000;
+const MODE_EXECUTABLE: u32 = 0o555;
+const MODE_READABLE: u32 = 0o444;
 const FNV_OFFSET_BASIS_HIGH: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_OFFSET_BASIS_LOW: u64 = 0x8422_2325_cbf2_9ce4;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
@@ -65,9 +74,33 @@ pub struct GeneratedStack {
 
 #[derive(Debug, Serialize)]
 struct ComposeStack {
+    version: String,
     services: BTreeMap<String, ComposeService>,
+    configs: BTreeMap<String, ComposeFileRef>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    secrets: BTreeMap<String, ComposeFileRef>,
     volumes: BTreeMap<String, ComposeVolume>,
     networks: BTreeMap<String, ComposeNetwork>,
+}
+
+#[derive(Debug, Serialize)]
+struct ComposeFileRef {
+    file: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ComposeServiceMount {
+    source: String,
+    target: String,
+    mode: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct ComposePort {
+    target: u16,
+    published: u16,
+    protocol: String,
+    mode: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,7 +109,10 @@ struct ComposeService {
     hostname: String,
     entrypoint: Vec<String>,
     environment: BTreeMap<String, String>,
-    ports: Vec<String>,
+    ports: Vec<ComposePort>,
+    configs: Vec<ComposeServiceMount>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    secrets: Vec<ComposeServiceMount>,
     volumes: Vec<String>,
     networks: Vec<String>,
     healthcheck: ComposeHealthcheck,
@@ -95,7 +131,14 @@ struct ComposeHealthcheck {
 #[derive(Debug, Serialize)]
 struct ComposeDeploy {
     replicas: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement: Option<ComposePlacement>,
     restart_policy: ComposeRestartPolicy,
+}
+
+#[derive(Debug, Serialize)]
+struct ComposePlacement {
+    constraints: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -284,6 +327,37 @@ fn validate_stack_inputs(config: &ClusterConfig) -> Result<(), SwarmError> {
 /// assert!(stack.compose_yaml.contains("KAFKA_CONTROLLER_QUORUM_BOOTSTRAP_SERVERS"));
 /// ```
 pub fn generate_stack(config: &ClusterConfig) -> Result<GeneratedStack, SwarmError> {
+    generate_stack_internal(config, None)
+}
+
+/// Generates a Kafka 4.4 KIP-853 Docker Swarm stack YAML with `configs:`/`secrets:` paths resolved relative to `stack_dir`.
+///
+/// - `config`: cluster configuration describing nodes, ports, image, auth, and defaults.
+/// - `stack_dir`: directory where `kafka-stack.yml` will be written so certificate file paths resolve cleanly for `docker stack deploy`.
+///
+/// # Example
+/// ```
+/// use std::path::Path;
+/// use ksmith_config::ClusterConfig;
+/// use ksmith_swarm::generate_stack_for_dir;
+///
+/// let mut config = ClusterConfig::default_single_node("demo");
+/// config.auth.enabled = true;
+/// config.auth.cert_dir = Path::new("./dev/workspace/ksmith-certs").to_path_buf();
+/// let stack = generate_stack_for_dir(&config, Path::new("./dev/workspace/ksmith-stack")).unwrap();
+/// assert!(stack.compose_yaml.contains("../ksmith-certs/ca.crt"));
+/// ```
+pub fn generate_stack_for_dir(
+    config: &ClusterConfig,
+    stack_dir: &Path,
+) -> Result<GeneratedStack, SwarmError> {
+    generate_stack_internal(config, Some(stack_dir))
+}
+
+fn generate_stack_internal(
+    config: &ClusterConfig,
+    stack_dir: Option<&Path>,
+) -> Result<GeneratedStack, SwarmError> {
     validate_stack_inputs(config)?;
 
     let mut services = BTreeMap::new();
@@ -306,6 +380,8 @@ pub fn generate_stack(config: &ClusterConfig) -> Result<GeneratedStack, SwarmErr
         );
     }
 
+    let (configs, secrets) = build_stack_configs_and_secrets(config, stack_dir);
+
     let mut networks = BTreeMap::new();
     networks.insert(
         STACK_NETWORK_NAME.to_string(),
@@ -316,7 +392,10 @@ pub fn generate_stack(config: &ClusterConfig) -> Result<GeneratedStack, SwarmErr
     );
 
     let stack = ComposeStack {
+        version: COMPOSE_SCHEMA_VERSION.to_string(),
         services,
+        configs,
+        secrets,
         volumes,
         networks,
     };
@@ -329,6 +408,92 @@ pub fn generate_stack(config: &ClusterConfig) -> Result<GeneratedStack, SwarmErr
         entrypoint_script,
         controller_dir_ids,
     })
+}
+
+fn build_stack_configs_and_secrets(
+    config: &ClusterConfig,
+    stack_dir: Option<&Path>,
+) -> (
+    BTreeMap<String, ComposeFileRef>,
+    BTreeMap<String, ComposeFileRef>,
+) {
+    let mut configs = BTreeMap::new();
+    configs.insert(
+        ENTRYPOINT_CONFIG_NAME.to_string(),
+        ComposeFileRef {
+            file: format!("./{ENTRYPOINT_SCRIPT_FILENAME}"),
+        },
+    );
+
+    let mut secrets = BTreeMap::new();
+    if config.auth.enabled {
+        let cert_base = resolve_cert_dir_for_compose(&config.auth.cert_dir, stack_dir);
+        configs.insert(
+            CA_CERT_CONFIG_NAME.to_string(),
+            ComposeFileRef {
+                file: cert_base.join("ca.crt").to_string_lossy().into_owned(),
+            },
+        );
+        secrets.insert(
+            BROKER_PEM_SECRET_NAME.to_string(),
+            ComposeFileRef {
+                file: cert_base.join("broker.pem").to_string_lossy().into_owned(),
+            },
+        );
+    }
+
+    (configs, secrets)
+}
+
+fn resolve_cert_dir_for_compose(cert_dir: &Path, stack_dir: Option<&Path>) -> PathBuf {
+    let Some(base_dir) = stack_dir else {
+        return cert_dir.to_path_buf();
+    };
+
+    if cert_dir.is_absolute() != base_dir.is_absolute() {
+        return cert_dir.to_path_buf();
+    }
+
+    let base_parts = normalize_path_components(base_dir);
+    let target_parts = normalize_path_components(cert_dir);
+
+    let common_len = base_parts
+        .iter()
+        .zip(target_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    let mut result = PathBuf::new();
+    for _ in common_len..base_parts.len() {
+        result.push("..");
+    }
+    for part in &target_parts[common_len..] {
+        result.push(part);
+    }
+
+    if result.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        result
+    }
+}
+
+fn normalize_path_components(path: &Path) -> Vec<Component<'_>> {
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(parts.last(), Some(Component::Normal(_))) {
+                    parts.pop();
+                } else {
+                    parts.push(comp);
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    parts
 }
 
 fn build_multi_node_services(
@@ -418,12 +583,13 @@ fn build_single_node_service(
         &node.host,
         env,
         vec![
-            format!("{0}:{0}", node.broker_port),
-            format!("{0}:{0}", node.controller_port),
+            host_port(node.broker_port),
+            host_port(node.controller_port),
         ],
         volume_name,
         config.auth.enabled,
-        broker_healthcheck(node.broker_port),
+        None,
+        broker_healthcheck(node.broker_port, config.auth.enabled),
     )
 }
 
@@ -463,9 +629,10 @@ fn build_controller_service(
         config,
         &node.host,
         env,
-        vec![format!("{0}:{0}", node.controller_port)],
+        vec![host_port(node.controller_port)],
         volume_name,
         false,
+        Some(&node.host),
         controller_healthcheck(node.controller_port),
     )
 }
@@ -504,10 +671,11 @@ fn build_broker_service(
         config,
         &node.host,
         env,
-        vec![format!("{0}:{0}", node.broker_port)],
+        vec![host_port(node.broker_port)],
         volume_name,
         config.auth.enabled,
-        broker_healthcheck(node.broker_port),
+        Some(&node.host),
+        broker_healthcheck(node.broker_port, config.auth.enabled),
     )
 }
 
@@ -610,25 +778,49 @@ fn insert_broker_defaults(env: &mut BTreeMap<String, String>, config: &ClusterCo
     );
 }
 
+fn host_port(port: u16) -> ComposePort {
+    ComposePort {
+        target: port,
+        published: port,
+        protocol: "tcp".to_string(),
+        mode: "host".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compose_service(
     config: &ClusterConfig,
     hostname: &str,
     environment: BTreeMap<String, String>,
-    ports: Vec<String>,
+    ports: Vec<ComposePort>,
     volume_name: &str,
     mount_certs: bool,
+    pin_host: Option<&str>,
     healthcheck: ComposeHealthcheck,
 ) -> ComposeService {
-    let mut volumes = vec![
-        format!("./{ENTRYPOINT_SCRIPT_FILENAME}:{CONTAINER_ENTRYPOINT_PATH}:ro"),
-        format!("{volume_name}:{KAFKA_DATA_DIR}"),
-    ];
+    let mut service_configs = vec![ComposeServiceMount {
+        source: ENTRYPOINT_CONFIG_NAME.to_string(),
+        target: CONTAINER_ENTRYPOINT_PATH.to_string(),
+        mode: MODE_EXECUTABLE,
+    }];
+    let mut service_secrets = Vec::new();
+
     if mount_certs {
-        volumes.push(format!(
-            "{}:{CONTAINER_CERTS_DIR}:ro",
-            config.auth.cert_dir.display()
-        ));
+        service_configs.push(ComposeServiceMount {
+            source: CA_CERT_CONFIG_NAME.to_string(),
+            target: CONTAINER_CA_CERT_PATH.to_string(),
+            mode: MODE_READABLE,
+        });
+        service_secrets.push(ComposeServiceMount {
+            source: BROKER_PEM_SECRET_NAME.to_string(),
+            target: CONTAINER_BROKER_PEM_PATH.to_string(),
+            mode: MODE_READABLE,
+        });
     }
+
+    let placement = pin_host.map(|host| ComposePlacement {
+        constraints: vec![format!("node.labels.{NODE_HOST_LABEL_KEY} == {host}")],
+    });
 
     ComposeService {
         image: config.kafka_image.clone(),
@@ -636,11 +828,14 @@ fn compose_service(
         entrypoint: vec![CONTAINER_ENTRYPOINT_PATH.to_string()],
         environment,
         ports,
-        volumes,
+        configs: service_configs,
+        secrets: service_secrets,
+        volumes: vec![format!("{volume_name}:{KAFKA_DATA_DIR}")],
         networks: vec![STACK_NETWORK_NAME.to_string()],
         healthcheck,
         deploy: ComposeDeploy {
             replicas: 1,
+            placement,
             restart_policy: ComposeRestartPolicy {
                 condition: "on-failure".to_string(),
             },
@@ -648,14 +843,19 @@ fn compose_service(
     }
 }
 
-fn broker_healthcheck(broker_port: u16) -> ComposeHealthcheck {
+fn broker_healthcheck(broker_port: u16, auth_enabled: bool) -> ComposeHealthcheck {
+    let mut test = vec![
+        "CMD".to_string(),
+        "/opt/kafka/bin/kafka-broker-api-versions.sh".to_string(),
+        "--bootstrap-server".to_string(),
+        format!("localhost:{broker_port}"),
+    ];
+    if auth_enabled {
+        test.push("--command-config".to_string());
+        test.push(CONTAINER_CLIENT_PROPS_PATH.to_string());
+    }
     ComposeHealthcheck {
-        test: vec![
-            "CMD".to_string(),
-            "/opt/kafka/bin/kafka-broker-api-versions.sh".to_string(),
-            "--bootstrap-server".to_string(),
-            format!("localhost:{broker_port}"),
-        ],
+        test,
         interval: "10s".to_string(),
         timeout: "5s".to_string(),
         retries: 10,
@@ -713,6 +913,11 @@ if [ "${KSMITH_AUTH_ENABLED:-false}" = "true" ]; then
 sasl.enabled.mechanisms=${KAFKA_SASL_ENABLED_MECHANISMS:-SCRAM-SHA-512}
 EOF
   if [ -n "${KAFKA_SSL_KEYSTORE_LOCATION:-}" ]; then
+    if [ -n "${KSMITH_ADMIN_PASSWORD:-}" ]; then
+      JAAS_LINE="org.apache.kafka.common.security.scram.ScramLoginModule required username=\"${KSMITH_ADMIN_USER:-admin}\" password=\"${KSMITH_ADMIN_PASSWORD}\";"
+    else
+      JAAS_LINE="org.apache.kafka.common.security.scram.ScramLoginModule required;"
+    fi
     cat <<EOF >> "$CONF_FILE"
 sasl.mechanism.inter.broker.protocol=${KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL:-SCRAM-SHA-512}
 ssl.keystore.type=${KAFKA_SSL_KEYSTORE_TYPE:-PEM}
@@ -720,7 +925,14 @@ ssl.keystore.location=${KAFKA_SSL_KEYSTORE_LOCATION}
 ssl.truststore.type=${KAFKA_SSL_TRUSTSTORE_TYPE:-PEM}
 ssl.truststore.location=${KAFKA_SSL_TRUSTSTORE_LOCATION}
 ssl.client.auth=${KAFKA_SSL_CLIENT_AUTH:-none}
-listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config=${JAAS_LINE}
+EOF
+    cat <<EOF > "/tmp/client.properties"
+security.protocol=SASL_SSL
+sasl.mechanism=SCRAM-SHA-512
+ssl.truststore.type=${KAFKA_SSL_TRUSTSTORE_TYPE:-PEM}
+ssl.truststore.location=${KAFKA_SSL_TRUSTSTORE_LOCATION}
+sasl.jaas.config=${JAAS_LINE}
 EOF
   fi
 fi

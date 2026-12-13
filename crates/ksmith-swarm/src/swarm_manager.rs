@@ -5,10 +5,16 @@ use ksmith_config::NodeRole;
 use tokio::time::sleep;
 use tracing::info;
 
-use crate::{CommandRunner, SwarmError, SwarmState, detect_swarm_state, run_checked};
+use crate::{
+    CommandRunner, SwarmError, SwarmNodeInfo, SwarmState, detect_swarm_state, run_checked,
+    run_checked_with_env,
+};
 
-const DEFAULT_HEALTH_MAX_ATTEMPTS: usize = 15;
-const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_HEALTH_MAX_ATTEMPTS: usize = 60;
+const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Swarm node label key used to pin multi-node Kafka services to their configured host.
+pub const NODE_HOST_LABEL_KEY: &str = "ksmith.host";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SwarmJoinRole {
@@ -167,6 +173,93 @@ pub async fn fetch_join_token(
     Ok(output.stdout.trim().to_string())
 }
 
+/// Lists all Docker Swarm nodes with their node ID, hostname, and status IP address.
+///
+/// - `runner`: command execution backend run against a Swarm manager.
+///
+/// # Example
+/// ```no_run
+/// use ksmith_swarm::{ShellCommandRunner, list_swarm_nodes};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// let nodes = list_swarm_nodes(&runner).await?;
+/// println!("{} nodes in swarm", nodes.len());
+/// # Ok(())
+/// # }
+/// ```
+pub async fn list_swarm_nodes(runner: &dyn CommandRunner) -> Result<Vec<SwarmNodeInfo>, SwarmError> {
+    let ids_output = run_checked(runner, "docker", &["node", "ls", "-q"]).await?;
+    let node_ids: Vec<&str> = ids_output
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    if node_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut inspect_args = vec![
+        "node",
+        "inspect",
+        "--format",
+        "{{.ID}} {{.Description.Hostname}} {{.Status.Addr}}",
+    ];
+    inspect_args.extend(node_ids);
+
+    let inspect_output = run_checked(runner, "docker", &inspect_args).await?;
+    let mut nodes = Vec::new();
+    for line in inspect_output.stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(id), Some(hostname), Some(addr)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        nodes.push(SwarmNodeInfo {
+            id: id.to_string(),
+            hostname: hostname.to_string(),
+            addr: addr.to_string(),
+        });
+    }
+
+    Ok(nodes)
+}
+
+/// Applies a Swarm node label (`key=value`) to `node_id` for service placement constraints.
+///
+/// - `runner`: command execution backend run against a Swarm manager.
+/// - `node_id`: Docker Swarm node ID or hostname.
+/// - `key`: label key to add or update.
+/// - `value`: label value to assign.
+///
+/// # Example
+/// ```no_run
+/// use ksmith_swarm::{NODE_HOST_LABEL_KEY, ShellCommandRunner, label_swarm_node};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// label_swarm_node(&runner, "swarm-manager", NODE_HOST_LABEL_KEY, "10.0.0.1").await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn label_swarm_node(
+    runner: &dyn CommandRunner,
+    node_id: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), SwarmError> {
+    let label_arg = format!("{key}={value}");
+    run_checked(
+        runner,
+        "docker",
+        &["node", "update", "--label-add", &label_arg, node_id],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Deploys or updates a Docker Swarm stack from `compose_path`.
 ///
 /// - `runner`: command execution backend.
@@ -189,11 +282,45 @@ pub async fn deploy_stack(
     stack_name: &str,
     compose_path: &Path,
 ) -> Result<(), SwarmError> {
+    deploy_stack_with_env(runner, stack_name, compose_path, &[]).await
+}
+
+/// Deploys or updates a Docker Swarm stack with extra environment variables for Compose interpolation.
+///
+/// - `runner`: command execution backend.
+/// - `stack_name`: Swarm stack namespace (typically `ClusterConfig::cluster_name`).
+/// - `compose_path`: path to the generated `kafka-stack.yml` file.
+/// - `envs`: extra key-value environment variables injected into `docker stack deploy`.
+///
+/// # Example
+/// ```no_run
+/// use std::path::Path;
+/// use ksmith_swarm::{ShellCommandRunner, deploy_stack_with_env};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// deploy_stack_with_env(
+///     &runner,
+///     "ksmith-cluster",
+///     Path::new("./ksmith-stack/kafka-stack.yml"),
+///     &[("KSMITH_SASL_PASSWORD", "secret")],
+/// )
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn deploy_stack_with_env(
+    runner: &dyn CommandRunner,
+    stack_name: &str,
+    compose_path: &Path,
+    envs: &[(&str, &str)],
+) -> Result<(), SwarmError> {
     let compose_str = compose_path.to_string_lossy();
-    run_checked(
+    run_checked_with_env(
         runner,
         "docker",
         &["stack", "deploy", "-c", compose_str.as_ref(), stack_name],
+        envs,
     )
     .await?;
     Ok(())
