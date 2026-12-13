@@ -166,13 +166,13 @@ ksmith/
 - Done when: destroying a topic and restoring from a prior backup reproduces the same
   partition count/config and all messages (verified via `ksmith messages`).
 
-### Phase 10: Cron wiring for backups [STATUS: TODO]
+### Phase 10: Cron wiring for backups [STATUS: DONE]
 - Goal: scheduled, unattended `ksmith backup create` runs.
 - Tasks:
-  - [ ] Decide mechanism: generate a systemd timer unit, or a crontab line, invoked on
+  - [x] Decide mechanism: generate a systemd timer unit, or a crontab line, invoked on
         `ksmith init --backup-schedule <cron-expr>` (document the choice, don't
         reimplement a scheduler in-process)
-  - [ ] Ensure cron-invoked runs use non-interactive defaults (no prompts, name always
+  - [x] Ensure cron-invoked runs use non-interactive defaults (no prompts, name always
         auto-generated)
 - Done when: a generated schedule entry runs `ksmith backup create` unattended and
   produces a timestamped bundle with no stdin interaction required.
