@@ -1,0 +1,3 @@
+consolidate-commits = true
+pre-release-commit-message = "chore: release v{{version}}"
+tag-message = "chore: release v{{version}}"
