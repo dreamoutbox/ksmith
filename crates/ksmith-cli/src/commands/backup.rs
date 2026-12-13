@@ -1,14 +1,15 @@
-use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
 use anyhow::bail;
 use clap::{Args, Subcommand, ValueEnum};
-use dialoguer::{Input, Select};
 use ksmith_backup::{
     BackupDetails, BackupScope, BackupSummary, RestoreOptions, RestoreReport, build_operator,
     create_backup, get_backup, list_backups, restore_backup,
 };
 use ksmith_config::ClusterConfig;
+
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
 
 const DEFAULT_CONFIG_PATH: &str = "./ksmith.toml";
 const LIST_COLUMN_COUNT: usize = 6;
@@ -102,8 +103,8 @@ pub struct ListBackupsArgs {
 /// Arguments for `ksmith backup get`.
 #[derive(Debug, Args)]
 pub struct GetBackupArgs {
-    /// Backup bundle name to inspect.
-    pub name: String,
+    /// Backup bundle name to inspect (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Emit full backup details as pretty-printed JSON.
     #[arg(long, default_value_t = false)]
@@ -117,8 +118,8 @@ pub struct GetBackupArgs {
 /// Arguments for `ksmith backup restore`.
 #[derive(Debug, Args)]
 pub struct RestoreBackupArgs {
-    /// Backup bundle name to restore.
-    pub name: String,
+    /// Backup bundle name to restore (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Restore only the specified topic from the bundle.
     #[arg(long)]
@@ -178,11 +179,11 @@ pub async fn run(args: BackupArgs) -> anyhow::Result<()> {
 }
 
 async fn run_create(args: CreateBackupArgs) -> anyhow::Result<()> {
-    let interactive = !args.non_interactive
-        && io::stdin().is_terminal()
-        && io::stdout().is_terminal();
+    let prompter = InteractivePrompter::with_interactive(
+        !args.non_interactive && crate::prompt::is_interactive_tty(),
+    );
 
-    let (scope, prompted) = resolve_scope(args.scope, args.topic.as_deref(), interactive)?;
+    let (scope, _) = resolve_scope(args.scope, args.topic.as_deref(), &prompter)?;
     let cluster = ClusterConfig::load(&args.config)?;
     let op = build_operator(&cluster.backup)?;
 
@@ -206,17 +207,14 @@ async fn run_create(args: CreateBackupArgs) -> anyhow::Result<()> {
         summary.total_bytes
     );
 
-    if prompted {
-        println!(
-            "\nEquivalent command:\n  {}",
-            format_create_command(&args, &scope, &summary.name)
-        );
-    }
+    format_create_echo(&args, &scope, &summary.name)
+        .print_if_interactive(prompter.is_interactive());
 
     Ok(())
 }
 
 async fn run_list(args: ListBackupsArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
     let cluster = ClusterConfig::load(&args.config)?;
     let op = build_operator(&cluster.backup)?;
     let summaries = list_backups(&op).await?;
@@ -228,17 +226,20 @@ async fn run_list(args: ListBackupsArgs) -> anyhow::Result<()> {
 
     if summaries.is_empty() {
         println!("No backups found");
-        return Ok(());
+    } else {
+        println!("{}", format_summaries_table(&summaries));
     }
 
-    println!("{}", format_summaries_table(&summaries));
+    format_list_echo(&args).print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
 async fn run_get(args: GetBackupArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "backup name")?;
     let cluster = ClusterConfig::load(&args.config)?;
     let op = build_operator(&cluster.backup)?;
-    let details = get_backup(&op, &args.name).await?;
+    let details = get_backup(&op, &name).await?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&details)?);
@@ -246,15 +247,18 @@ async fn run_get(args: GetBackupArgs) -> anyhow::Result<()> {
     }
 
     println!("{}", format_backup_details(&details));
+    format_get_echo(&args, &name).print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
 async fn run_restore(args: RestoreBackupArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "backup name")?;
     let cluster = ClusterConfig::load(&args.config)?;
     let op = build_operator(&cluster.backup)?;
     let options = RestoreOptions {
-        backup_name: args.name,
-        topic_filter: args.topic,
+        backup_name: name.clone(),
+        topic_filter: args.topic.clone(),
         skip_existing: args.skip_existing,
         restore_offsets: args.restore_offsets,
     };
@@ -274,6 +278,7 @@ async fn run_restore(args: RestoreBackupArgs) -> anyhow::Result<()> {
     }
 
     println!("{}", format_restore_report(&report));
+    format_restore_echo(&args, &name).print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
@@ -302,7 +307,7 @@ fn format_restore_report(report: &RestoreReport) -> String {
 fn resolve_scope(
     scope_arg: Option<BackupScopeArg>,
     topic_arg: Option<&str>,
-    interactive: bool,
+    prompter: &InteractivePrompter,
 ) -> anyhow::Result<(BackupScope, bool)> {
     match (scope_arg, topic_arg) {
         (Some(BackupScopeArg::Full), Some(_)) => {
@@ -313,18 +318,15 @@ fn resolve_scope(
             Ok((BackupScope::Topic(require_topic(topic)?), false))
         }
         (Some(BackupScopeArg::Topic), None) => {
-            if !interactive {
-                bail!("--topic <name> is required when --scope topic is used");
-            }
-            let topic = prompt_topic_name()?;
+            let topic = prompter.require_text(None, "Topic name to back up")?;
             Ok((BackupScope::Topic(topic), true))
         }
         (None, Some(topic)) => Ok((BackupScope::Topic(require_topic(topic)?), false)),
         (None, None) => {
-            if !interactive {
+            if !prompter.is_interactive() {
                 return Ok((BackupScope::Full, false));
             }
-            prompt_scope_interactive()
+            prompt_scope_interactive(prompter)
         }
     }
 }
@@ -336,72 +338,67 @@ fn require_topic(topic: &str) -> anyhow::Result<String> {
     Ok(topic.to_string())
 }
 
-fn prompt_scope_interactive() -> anyhow::Result<(BackupScope, bool)> {
+fn prompt_scope_interactive(prompter: &InteractivePrompter) -> anyhow::Result<(BackupScope, bool)> {
     let choices = ["full (all user topics)", "topic (single topic)"];
-    let selection = Select::new()
-        .with_prompt("Select backup scope")
-        .items(&choices)
-        .default(0)
-        .interact()?;
+    let selection = prompter.select_index("Select backup scope", &choices, 0)?;
 
     if selection == 0 {
         return Ok((BackupScope::Full, true));
     }
 
-    let topic = prompt_topic_name()?;
+    let topic = prompter.require_text(None, "Topic name to back up")?;
     Ok((BackupScope::Topic(topic), true))
 }
 
-fn prompt_topic_name() -> anyhow::Result<String> {
-    let topic: String = Input::new()
-        .with_prompt("Topic name to back up")
-        .validate_with(|value: &String| -> Result<(), &str> {
-            if value.trim().is_empty() {
-                Err("Topic name must not be empty")
-            } else {
-                Ok(())
-            }
-        })
-        .interact_text()?;
-    Ok(topic.trim().to_string())
-}
-
-fn format_create_command(
+/// Builds the fully-flagged equivalent `ksmith backup create` command.
+pub fn format_create_echo(
     args: &CreateBackupArgs,
     scope: &BackupScope,
     created_name: &str,
-) -> String {
-    let mut parts = vec!["ksmith".to_string(), "backup".to_string(), "create".to_string()];
-
+) -> CommandEcho {
+    let mut echo = CommandEcho::new(&["backup", "create"]);
     if args.name.is_some() {
-        parts.push(created_name.to_string());
+        echo = echo.arg(created_name);
     }
 
     match scope {
-        BackupScope::Full => {
-            parts.push("--scope".to_string());
-            parts.push("full".to_string());
-        }
+        BackupScope::Full => echo = echo.flag("--scope", "full"),
         BackupScope::Topic(topic) => {
-            parts.push("--scope".to_string());
-            parts.push("topic".to_string());
-            parts.push("--topic".to_string());
-            parts.push(topic.clone());
+            echo = echo.flag("--scope", "topic").flag("--topic", topic);
         }
     }
 
-    if args.include_offsets {
-        parts.push("--include-offsets".to_string());
-    }
-    if let Some(username) = &args.username {
-        parts.push("--username".to_string());
-        parts.push(username.clone());
-    }
-    parts.push("--non-interactive".to_string());
-    parts.push("--config".to_string());
-    parts.push(args.config.display().to_string());
+    echo.bool_flag("--include-offsets", args.include_offsets)
+        .optional_flag("--username", args.username.as_deref())
+        .bool_flag("--non-interactive", true)
+        .path_flag("--config", &args.config)
+}
 
-    parts.join(" ")
+/// Builds the fully-flagged equivalent `ksmith backup list` command.
+pub fn format_list_echo(args: &ListBackupsArgs) -> CommandEcho {
+    CommandEcho::new(&["backup", "list"])
+        .bool_flag("--json", args.json)
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith backup get` command.
+pub fn format_get_echo(args: &GetBackupArgs, name: &str) -> CommandEcho {
+    CommandEcho::new(&["backup", "get"])
+        .arg(name)
+        .bool_flag("--json", args.json)
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith backup restore` command.
+pub fn format_restore_echo(args: &RestoreBackupArgs, name: &str) -> CommandEcho {
+    CommandEcho::new(&["backup", "restore"])
+        .arg(name)
+        .optional_flag("--topic", args.topic.as_deref())
+        .bool_flag("--skip-existing", args.skip_existing)
+        .bool_flag("--restore-offsets", args.restore_offsets)
+        .bool_flag("--json", args.json)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
 }
 
 fn format_summaries_table(summaries: &[BackupSummary]) -> String {

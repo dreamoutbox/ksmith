@@ -1,9 +1,9 @@
-use std::io::{self, IsTerminal};
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::Args;
-use dialoguer::{Input, Select};
 use ksmith_auth::{SASL_PASSWORD_ENV, generate_cluster_certs, generate_password};
 use ksmith_backup::{
     SystemCrontabRunner, install_crontab_entry, render_crontab_entry, validate_cron_expression,
@@ -117,13 +117,13 @@ pub struct InitArgs {
 /// # }
 /// ```
 pub async fn run(args: InitArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
     let interactive = args.cluster_name.is_none()
         && args.nodes.is_none()
-        && io::stdin().is_terminal()
-        && io::stdout().is_terminal();
+        && prompter.is_interactive();
 
     let (cluster_name, nodes_spec) = if interactive {
-        prompt_cluster_setup()?
+        prompt_cluster_setup(&prompter)?
     } else {
         (
             args.cluster_name
@@ -269,20 +269,17 @@ async fn deploy_cluster(config: &ClusterConfig, args: &InitArgs) -> anyhow::Resu
     Ok(())
 }
 
-fn prompt_cluster_setup() -> anyhow::Result<(String, Option<String>)> {
-    let cluster_name: String = Input::new()
-        .with_prompt("Cluster name")
-        .default(DEFAULT_CLUSTER_NAME.to_string())
-        .interact_text()?;
+fn prompt_cluster_setup(prompter: &InteractivePrompter) -> anyhow::Result<(String, Option<String>)> {
+    let cluster_name = prompter.text_with_default(None, "Cluster name", DEFAULT_CLUSTER_NAME)?;
 
-    let choice_idx = Select::new()
-        .with_prompt("Cluster topology")
-        .items(&[
+    let choice_idx = prompter.select_index(
+        "Cluster topology",
+        &[
             "Single-node (localhost combined controller+broker)",
             "Multi-node (3+ hosts with dedicated controller quorum)",
-        ])
-        .default(0)
-        .interact()?;
+        ],
+        0,
+    )?;
 
     let topology = if choice_idx == 0 {
         TopologyChoice::SingleNode
@@ -294,10 +291,8 @@ fn prompt_cluster_setup() -> anyhow::Result<(String, Option<String>)> {
         return Ok((cluster_name, None));
     }
 
-    let nodes_input: String = Input::new()
-        .with_prompt("Comma-separated nodes (<host> or <host>:<role>)")
-        .interact_text()?;
-
+    let nodes_input =
+        prompter.require_text(None, "Comma-separated nodes (<host> or <host>:<role>)")?;
     Ok((cluster_name, Some(nodes_input)))
 }
 
@@ -394,34 +389,23 @@ fn format_equivalent_command(args: &InitArgs, config: &ClusterConfig) -> String 
         .collect::<Vec<_>>()
         .join(",");
 
-    let mut parts = vec![
-        "ksmith init".to_string(),
-        format!("--cluster-name {}", config.cluster_name),
-        format!("--nodes {nodes_arg}"),
-        format!("--config {}", args.config.display()),
-        format!("--stack-dir {}", args.stack_dir.display()),
-    ];
+    let mut echo = CommandEcho::new(&["init"])
+        .flag("--cluster-name", &config.cluster_name)
+        .flag("--nodes", nodes_arg)
+        .path_flag("--config", &args.config)
+        .path_flag("--stack-dir", &args.stack_dir)
+        .optional_flag("--advertise-addr", args.advertise_addr.as_deref())
+        .bool_flag("--force", args.force)
+        .bool_flag("--dry-run", args.dry_run)
+        .bool_flag("--no-deploy", args.no_deploy);
 
-    if let Some(addr) = &args.advertise_addr {
-        parts.push(format!("--advertise-addr {addr}"));
-    }
-    if args.force {
-        parts.push("--force".to_string());
-    }
-    if args.dry_run {
-        parts.push("--dry-run".to_string());
-    }
-    if args.no_deploy {
-        parts.push("--no-deploy".to_string());
-    }
     if config.auth.enabled {
-        parts.push("--enable-auth".to_string());
-        parts.push(format!("--cert-dir {}", config.auth.cert_dir.display()));
-        parts.push(format!("--admin-user {}", config.auth.admin_user));
-    }
-    if let Some(schedule) = &config.backup.schedule {
-        parts.push(format!("--backup-schedule '{schedule}'"));
+        echo = echo
+            .bool_flag("--enable-auth", true)
+            .path_flag("--cert-dir", &config.auth.cert_dir)
+            .flag("--admin-user", &config.auth.admin_user);
     }
 
-    parts.join(" ")
+    echo.optional_flag("--backup-schedule", config.backup.schedule.as_deref())
+        .render()
 }

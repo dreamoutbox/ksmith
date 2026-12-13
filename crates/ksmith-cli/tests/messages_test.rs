@@ -6,17 +6,13 @@ use kafka_tail::{StartOffset, TailMessage};
 use ksmith_config::ClusterConfig;
 use serde_json::Value;
 
-#[allow(dead_code)]
-#[path = "../src/commands/messages.rs"]
-mod messages;
-
-use messages::{
+use ksmith_cli::commands::messages::{
     MessagesArgs, OutputFormat, build_messages_tail, format_message_json, format_message_pretty,
 };
 
 fn default_args(topic: &str) -> MessagesArgs {
     MessagesArgs {
-        topic: topic.to_string(),
+        topic: Some(topic.to_string()),
         partition: None,
         from_offset: None,
         limit: None,
@@ -227,7 +223,7 @@ fn ksmith_messages_help_displays_expected_flags() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("<TOPIC>"), "help should list topic arg: {stdout}");
+    assert!(stdout.contains("[TOPIC]"), "help should list optional topic arg: {stdout}");
     assert!(
         stdout.contains("[PARTITION]"),
         "help should list optional partition arg: {stdout}"

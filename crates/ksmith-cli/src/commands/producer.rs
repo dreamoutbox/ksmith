@@ -1,14 +1,16 @@
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Args;
-use dialoguer::Input;
 use ksmith_auth::build_rdkafka_client_config;
 use ksmith_config::ClusterConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::util::Timeout;
+
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
 
 const DEFAULT_PRODUCE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -85,35 +87,22 @@ pub fn resolve_input_mode(message: Option<&str>, stdin_is_tty: bool) -> Producer
 /// assert!(!cmd.contains("--password"));
 /// ```
 pub fn format_producer_equivalent_command(args: &ProducerArgs, topic: &str) -> String {
-    let mut parts = vec![
-        "ksmith producer".to_string(),
-        format_cli_token(topic),
-        format!("--config {}", format_cli_token(&args.config.display().to_string())),
-    ];
-
-    if let Some(message) = &args.message {
-        parts.push(format!("--message {}", format_cli_token(message)));
-    }
-    if let Some(key) = &args.key {
-        parts.push(format!("--key {}", format_cli_token(key)));
-    }
-    if let Some(partition) = args.partition {
-        parts.push(format!("--partition {partition}"));
-    }
-    if let Some(username) = &args.username {
-        parts.push(format!("--username {}", format_cli_token(username)));
-    }
-
-    parts.join(" ")
+    CommandEcho::new(&["producer"])
+        .arg(topic)
+        .path_flag("--config", &args.config)
+        .optional_flag("--message", args.message.as_deref())
+        .optional_flag("--key", args.key.as_deref())
+        .optional_flag("--partition", args.partition)
+        .optional_flag("--username", args.username.as_deref())
+        .render()
 }
 
 /// Execute `ksmith producer` to send messages in one-shot, stdin-pipe, or REPL mode.
 ///
 /// - `args`: parsed CLI arguments for the producer subcommand.
 pub async fn run(args: ProducerArgs) -> anyhow::Result<()> {
-    let stdin_is_tty = io::stdin().is_terminal();
-    let stdout_is_tty = io::stdout().is_terminal();
-    let topic = resolve_topic(args.topic.as_deref(), stdin_is_tty && stdout_is_tty)?;
+    let prompter = InteractivePrompter::from_stdio();
+    let topic = prompter.require_text(args.topic.as_deref(), "topic")?;
 
     if let Some(partition) = args.partition
         && partition < 0
@@ -131,7 +120,7 @@ pub async fn run(args: ProducerArgs) -> anyhow::Result<()> {
         .create()
         .context("failed to create Kafka producer")?;
 
-    let mode = resolve_input_mode(args.message.as_deref(), stdin_is_tty);
+    let mode = resolve_input_mode(args.message.as_deref(), prompter.is_interactive());
     match mode {
         ProducerInputMode::OneShot(payload) => {
             send_message(
@@ -156,27 +145,6 @@ pub async fn run(args: ProducerArgs) -> anyhow::Result<()> {
         format_producer_equivalent_command(&args, &topic)
     );
     Ok(())
-}
-
-fn resolve_topic(topic: Option<&str>, interactive_tty: bool) -> anyhow::Result<String> {
-    if let Some(raw) = topic {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            bail!("topic must not be empty");
-        }
-        return Ok(trimmed.to_string());
-    }
-
-    if !interactive_tty {
-        bail!("topic is required in non-interactive mode");
-    }
-
-    let entered: String = Input::new().with_prompt("Topic").interact_text()?;
-    let trimmed = entered.trim();
-    if trimmed.is_empty() {
-        bail!("topic must not be empty");
-    }
-    Ok(trimmed.to_string())
 }
 
 async fn run_stdin_pipe(
@@ -257,16 +225,4 @@ async fn send_message(
         "Delivered to topic='{topic}' partition={delivered_partition} offset={delivered_offset}"
     );
     Ok(())
-}
-
-fn format_cli_token(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=@,".contains(ch))
-    {
-        return value.to_string();
-    }
-    let escaped = value.replace('\'', "'\\''");
-    format!("'{escaped}'")
 }

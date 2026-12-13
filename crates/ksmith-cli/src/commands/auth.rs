@@ -8,6 +8,9 @@ use ksmith_auth::{
 };
 use ksmith_config::ClusterConfig;
 
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
+
 /// Arguments for `ksmith auth`.
 #[derive(Debug, Args)]
 pub struct AuthArgs {
@@ -30,8 +33,8 @@ pub enum AuthCommand {
 /// Arguments for `ksmith auth add-user` and `ksmith auth rotate-user`.
 #[derive(Debug, Args)]
 pub struct UpsertUserArgs {
-    /// SASL username to create or rotate.
-    pub username: String,
+    /// SASL username to create or rotate (prompted when omitted in a TTY).
+    pub username: Option<String>,
 
     /// Password for the target user (random password generated if omitted).
     #[arg(long)]
@@ -95,13 +98,19 @@ pub async fn run(args: AuthArgs) -> anyhow::Result<()> {
 }
 
 async fn run_upsert(args: UpsertUserArgs, rotate: bool) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let username = prompter.require_text(args.username.as_deref(), "SASL username")?;
+
     let mut cluster = ClusterConfig::load(&args.config)?;
     if !cluster.auth.enabled {
-        bail!("cluster auth is disabled in {}; re-init with --enable-auth first", args.config.display());
+        bail!(
+            "cluster auth is disabled in {}; re-init with --enable-auth first",
+            args.config.display()
+        );
     }
 
-    let (password, generated) = match args.password {
-        Some(pw) => (pw, false),
+    let (password, generated) = match &args.password {
+        Some(pw) => (pw.clone(), false),
         None => (generate_password(24), true),
     };
 
@@ -111,25 +120,31 @@ async fn run_upsert(args: UpsertUserArgs, rotate: bool) -> anyhow::Result<()> {
         args.admin_password.as_deref(),
     )?;
 
-    upsert_scram_user(&client_cfg, &args.username, &password, DEFAULT_SCRAM_ITERATIONS).await?;
+    upsert_scram_user(&client_cfg, &username, &password, DEFAULT_SCRAM_ITERATIONS).await?;
 
-    if !cluster.auth.users.contains(&args.username) && args.username != cluster.auth.admin_user {
-        cluster.auth.users.push(args.username.clone());
+    if !cluster.auth.users.contains(&username) && username != cluster.auth.admin_user {
+        cluster.auth.users.push(username.clone());
         cluster.save(&args.config)?;
     }
 
     let action = if rotate { "Rotated" } else { "Provisioned" };
-    println!("{action} SCRAM-SHA-512 user '{}'", args.username);
+    println!("{action} SCRAM-SHA-512 user '{username}'");
     if generated {
         println!("Generated password: {password}");
     }
+
+    format_auth_upsert_echo(&args, &username, &cluster.auth.admin_user, rotate)
+        .print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
 async fn run_list(args: ListUsersArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
     let cluster = ClusterConfig::load(&args.config)?;
     if !cluster.auth.enabled {
         println!("Auth is disabled in {}", args.config.display());
+        format_auth_list_echo(&args, &cluster.auth.admin_user)
+            .print_if_interactive(prompter.is_interactive());
         return Ok(());
     }
 
@@ -141,11 +156,38 @@ async fn run_list(args: ListUsersArgs) -> anyhow::Result<()> {
     let users = list_scram_users(&client_cfg).await?;
     if users.is_empty() {
         println!("No SCRAM users found");
-        return Ok(());
+    } else {
+        for user in users {
+            println!("{user}");
+        }
     }
 
-    for user in users {
-        println!("{user}");
-    }
+    format_auth_list_echo(&args, &cluster.auth.admin_user)
+        .print_if_interactive(prompter.is_interactive());
     Ok(())
+}
+
+/// Builds the fully-flagged equivalent `ksmith auth add-user` or `rotate-user` command without leaking passwords.
+pub fn format_auth_upsert_echo(
+    args: &UpsertUserArgs,
+    username: &str,
+    default_admin_user: &str,
+    rotate: bool,
+) -> CommandEcho {
+    let sub = if rotate { "rotate-user" } else { "add-user" };
+    let admin = args.admin_user.as_deref().unwrap_or(default_admin_user);
+
+    CommandEcho::new(&["auth", sub])
+        .arg(username)
+        .flag("--admin-user", admin)
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith auth list-users` command without leaking passwords.
+pub fn format_auth_list_echo(args: &ListUsersArgs, default_admin_user: &str) -> CommandEcho {
+    let admin = args.admin_user.as_deref().unwrap_or(default_admin_user);
+
+    CommandEcho::new(&["auth", "list-users"])
+        .flag("--admin-user", admin)
+        .path_flag("--config", &args.config)
 }

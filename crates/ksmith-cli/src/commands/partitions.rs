@@ -5,6 +5,9 @@ use ksmith_admin::{KafkaAdmin, format_partitions_table};
 use ksmith_auth::build_rdkafka_client_config;
 use ksmith_config::ClusterConfig;
 
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
+
 /// Arguments for `ksmith partitions`.
 #[derive(Debug, Args)]
 pub struct PartitionsArgs {
@@ -23,8 +26,8 @@ pub enum PartitionsCommand {
 /// Arguments for `ksmith partitions get`.
 #[derive(Debug, Args)]
 pub struct GetPartitionsArgs {
-    /// Name of the topic whose partitions to inspect.
-    pub name: String,
+    /// Name of the topic whose partitions to inspect (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Emit partition details as pretty-printed JSON.
     #[arg(long, default_value_t = false)]
@@ -57,7 +60,7 @@ pub struct GetPartitionsArgs {
 ///
 /// run(PartitionsArgs {
 ///     command: PartitionsCommand::Get(GetPartitionsArgs {
-///         name: "events".to_string(),
+///         name: Some("events".to_string()),
 ///         json: false,
 ///         config: PathBuf::from("./ksmith.toml"),
 ///         username: None,
@@ -74,6 +77,9 @@ pub async fn run(args: PartitionsArgs) -> anyhow::Result<()> {
 }
 
 async fn run_get(args: GetPartitionsArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "topic name")?;
+
     let cluster = ClusterConfig::load(&args.config)?;
     let client_cfg = build_rdkafka_client_config(
         &cluster,
@@ -81,13 +87,24 @@ async fn run_get(args: GetPartitionsArgs) -> anyhow::Result<()> {
         args.password.as_deref(),
     )?;
     let admin = KafkaAdmin::from_client_config(client_cfg)?;
-    let partitions = admin.get_partitions(&args.name).await?;
+    let partitions = admin.get_partitions(&name).await?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&partitions)?);
-        return Ok(());
+    } else {
+        println!("{}", format_partitions_table(&name, &partitions));
     }
 
-    println!("{}", format_partitions_table(&args.name, &partitions));
+    format_partitions_get_echo(&args, &name)
+        .print_if_interactive(prompter.is_interactive() && !args.json);
     Ok(())
+}
+
+/// Builds the fully-flagged equivalent `ksmith partitions get` command.
+pub fn format_partitions_get_echo(args: &GetPartitionsArgs, name: &str) -> CommandEcho {
+    CommandEcho::new(&["partitions", "get"])
+        .arg(name)
+        .bool_flag("--json", args.json)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
 }
