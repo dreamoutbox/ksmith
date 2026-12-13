@@ -1,9 +1,29 @@
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
+use anyhow::{Context, bail};
 use clap::Args;
-use ksmith_config::ClusterConfig;
+use dialoguer::{Input, Select};
+use ksmith_config::{
+    ClusterConfig, NodeConfig, NodeRole, TopicDefaults, generate_cluster_id,
+    validate_cluster_config,
+};
+use ksmith_swarm::{
+    STACK_COMPOSE_FILENAME, ShellCommandRunner, deploy_stack, fetch_join_token, generate_stack,
+    health_check_brokers, init_swarm, join_swarm, write_stack_files,
+};
 
 const DEFAULT_CLUSTER_NAME: &str = "ksmith-cluster";
+const DEFAULT_STACK_DIR: &str = "./ksmith-stack";
+const SWARM_MANAGER_PORT: u16 = 2377;
+const MULTI_NODE_DEFAULT_PARTITIONS: i32 = 3;
+const MULTI_NODE_DEFAULT_RF: i32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopologyChoice {
+    SingleNode,
+    MultiNode,
+}
 
 /// Arguments for `ksmith init`.
 #[derive(Debug, Args)]
@@ -15,11 +35,38 @@ pub struct InitArgs {
     /// Overwrite an existing configuration file if present.
     #[arg(long, default_value_t = false)]
     pub force: bool,
+
+    /// Name assigned to the Kafka cluster and Docker Swarm stack (default: "ksmith-cluster").
+    #[arg(long)]
+    pub cluster_name: Option<String>,
+
+    /// Comma-separated node list as `<host>` or `<host>:<combined|controller|broker>`.
+    #[arg(long)]
+    pub nodes: Option<String>,
+
+    /// Directory where `kafka-stack.yml` and `kafka-entrypoint.sh` are written.
+    #[arg(long, default_value = DEFAULT_STACK_DIR)]
+    pub stack_dir: PathBuf,
+
+    /// Advertise address passed to `docker swarm init` (`--advertise-addr`).
+    #[arg(long)]
+    pub advertise_addr: Option<String>,
+
+    /// Generate config and stack files without running Docker Swarm commands.
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+
+    /// Write config and stack files, skipping Swarm deployment (alias for offline generation).
+    #[arg(long, default_value_t = false)]
+    pub no_deploy: bool,
 }
 
-/// Execute `ksmith init` by writing a default single-node `ksmith.toml`.
+/// Execute `ksmith init` to write `ksmith.toml`, generate stack files, and optionally deploy.
 ///
-/// - `args`: parsed CLI flags specifying output config path and overwrite behavior.
+/// When invoked in an interactive terminal without `--cluster-name` or `--nodes`, prompts for
+/// cluster name and node topology, then prints the equivalent fully-flagged command.
+///
+/// - `args`: parsed CLI flags controlling config output, topology, stack dir, and deployment.
 ///
 /// # Example
 /// ```no_run
@@ -30,13 +77,222 @@ pub struct InitArgs {
 /// run(InitArgs {
 ///     config: PathBuf::from("./ksmith.toml"),
 ///     force: false,
+///     cluster_name: Some("demo".to_string()),
+///     nodes: None,
+///     stack_dir: PathBuf::from("./ksmith-stack"),
+///     advertise_addr: None,
+///     dry_run: true,
+///     no_deploy: false,
 /// }).await?;
 /// # Ok(())
 /// # }
 /// ```
 pub async fn run(args: InitArgs) -> anyhow::Result<()> {
-    let config = ClusterConfig::default_single_node(DEFAULT_CLUSTER_NAME);
+    let interactive = args.cluster_name.is_none()
+        && args.nodes.is_none()
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal();
+
+    let (cluster_name, nodes_spec) = if interactive {
+        prompt_cluster_setup()?
+    } else {
+        (
+            args.cluster_name
+                .clone()
+                .unwrap_or_else(|| DEFAULT_CLUSTER_NAME.to_string()),
+            args.nodes.clone(),
+        )
+    };
+
+    let config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
     config.save_if_absent(&args.config, args.force)?;
+
+    let generated = generate_stack(&config)?;
+    write_stack_files(&args.stack_dir, &generated)?;
+
+    if !args.dry_run && !args.no_deploy {
+        deploy_cluster(&config, &args).await?;
+    }
+
     println!("Initialized cluster config at {}", args.config.display());
+    println!("Generated stack files in {}", args.stack_dir.display());
+    println!(
+        "Equivalent command: {}",
+        format_equivalent_command(&args, &config)
+    );
+
     Ok(())
+}
+
+async fn deploy_cluster(config: &ClusterConfig, args: &InitArgs) -> anyhow::Result<()> {
+    let runner = ShellCommandRunner;
+    init_swarm(&runner, args.advertise_addr.as_deref()).await?;
+
+    if config.nodes.len() > 1 {
+        let manager_host = args
+            .advertise_addr
+            .as_deref()
+            .unwrap_or(config.nodes[0].host.as_str());
+        let manager_addr = format!("{manager_host}:{SWARM_MANAGER_PORT}");
+
+        for node in config.nodes.iter().skip(1) {
+            let token = fetch_join_token(&runner, node.role).await?;
+            join_swarm(&runner, &node.host, &manager_addr, &token).await?;
+        }
+    }
+
+    let compose_path = args.stack_dir.join(STACK_COMPOSE_FILENAME);
+    deploy_stack(&runner, &config.cluster_name, &compose_path).await?;
+    health_check_brokers(&runner, &config.cluster_name, config.broker_nodes().len()).await?;
+
+    Ok(())
+}
+
+fn prompt_cluster_setup() -> anyhow::Result<(String, Option<String>)> {
+    let cluster_name: String = Input::new()
+        .with_prompt("Cluster name")
+        .default(DEFAULT_CLUSTER_NAME.to_string())
+        .interact_text()?;
+
+    let choice_idx = Select::new()
+        .with_prompt("Cluster topology")
+        .items(&[
+            "Single-node (localhost combined controller+broker)",
+            "Multi-node (3+ hosts with dedicated controller quorum)",
+        ])
+        .default(0)
+        .interact()?;
+
+    let topology = if choice_idx == 0 {
+        TopologyChoice::SingleNode
+    } else {
+        TopologyChoice::MultiNode
+    };
+
+    if topology == TopologyChoice::SingleNode {
+        return Ok((cluster_name, None));
+    }
+
+    let nodes_input: String = Input::new()
+        .with_prompt("Comma-separated nodes (<host> or <host>:<role>)")
+        .interact_text()?;
+
+    Ok((cluster_name, Some(nodes_input)))
+}
+
+fn build_cluster_config(
+    cluster_name: &str,
+    nodes_spec: Option<&str>,
+) -> anyhow::Result<ClusterConfig> {
+    let Some(raw) = nodes_spec else {
+        return Ok(ClusterConfig::default_single_node(cluster_name));
+    };
+
+    let entries: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+
+    if entries.is_empty() {
+        bail!("--nodes must specify at least one node host");
+    }
+
+    let parsed: Vec<(&str, Option<NodeRole>)> = entries
+        .iter()
+        .map(|entry| parse_node_entry(entry))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    let any_explicit_role = parsed.iter().any(|(_, role)| role.is_some());
+    let all_explicit_role = parsed.iter().all(|(_, role)| role.is_some());
+
+    if any_explicit_role && !all_explicit_role {
+        bail!("each entry in --nodes must either omit ':<role>' or specify ':<combined|controller|broker>'");
+    }
+
+    if !any_explicit_role {
+        if parsed.len() == 1 {
+            let mut config = ClusterConfig::default_single_node(cluster_name);
+            config.nodes[0].host = parsed[0].0.to_string();
+            validate_cluster_config(&config)?;
+            return Ok(config);
+        }
+
+        let hosts: Vec<String> = parsed.iter().map(|(host, _)| (*host).to_string()).collect();
+        return ClusterConfig::default_multi_node(cluster_name, &hosts)
+            .context("invalid multi-node host list");
+    }
+
+    let nodes: Vec<NodeConfig> = parsed
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (host, role))| {
+            let assigned_role = role.unwrap_or(NodeRole::Broker);
+            NodeConfig::new((idx as u32) + 1, host, assigned_role)
+        })
+        .collect();
+
+    let broker_count = nodes.iter().filter(|n| n.role.is_broker()).count();
+    let defaults = if broker_count >= MULTI_NODE_DEFAULT_RF as usize {
+        TopicDefaults {
+            partitions: MULTI_NODE_DEFAULT_PARTITIONS,
+            replication_factor: MULTI_NODE_DEFAULT_RF,
+        }
+    } else {
+        TopicDefaults::default()
+    };
+
+    let mut config = ClusterConfig::default_single_node(cluster_name);
+    config.cluster_id = generate_cluster_id();
+    config.nodes = nodes;
+    config.defaults = defaults;
+    validate_cluster_config(&config)?;
+    Ok(config)
+}
+
+fn parse_node_entry(entry: &str) -> anyhow::Result<(&str, Option<NodeRole>)> {
+    let Some((host, role_raw)) = entry.rsplit_once(':') else {
+        return Ok((entry, None));
+    };
+
+    if host.trim().is_empty() {
+        bail!("node host in '{entry}' must not be empty");
+    }
+
+    let role: NodeRole = role_raw
+        .parse()
+        .with_context(|| format!("invalid role in node spec '{entry}'"))?;
+    Ok((host.trim(), Some(role)))
+}
+
+fn format_equivalent_command(args: &InitArgs, config: &ClusterConfig) -> String {
+    let nodes_arg: String = config
+        .nodes
+        .iter()
+        .map(|node| format!("{}:{}", node.host, node.role))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let mut parts = vec![
+        "ksmith init".to_string(),
+        format!("--cluster-name {}", config.cluster_name),
+        format!("--nodes {nodes_arg}"),
+        format!("--config {}", args.config.display()),
+        format!("--stack-dir {}", args.stack_dir.display()),
+    ];
+
+    if let Some(addr) = &args.advertise_addr {
+        parts.push(format!("--advertise-addr {addr}"));
+    }
+    if args.force {
+        parts.push("--force".to_string());
+    }
+    if args.dry_run {
+        parts.push("--dry-run".to_string());
+    }
+    if args.no_deploy {
+        parts.push("--no-deploy".to_string());
+    }
+
+    parts.join(" ")
 }

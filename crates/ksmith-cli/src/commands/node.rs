@@ -1,5 +1,28 @@
-use anyhow::bail;
-use clap::{Args, Subcommand};
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand, ValueEnum};
+use ksmith_config::{ClusterConfig, NodeRole};
+use ksmith_swarm::{ShellCommandRunner, add_node, remove_node};
+
+const DEFAULT_STACK_DIR: &str = "./ksmith-stack";
+
+/// Node roles valid when scaling a running cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum NodeRoleArg {
+    /// Add a dedicated Kafka broker node.
+    Broker,
+    /// Add a dedicated KRaft quorum controller node.
+    Controller,
+}
+
+impl From<NodeRoleArg> for NodeRole {
+    fn from(value: NodeRoleArg) -> Self {
+        match value {
+            NodeRoleArg::Broker => Self::Broker,
+            NodeRoleArg::Controller => Self::Controller,
+        }
+    }
+}
 
 /// Arguments for `ksmith node`.
 #[derive(Debug, Args)]
@@ -13,12 +36,136 @@ pub struct NodeArgs {
 #[derive(Debug, Subcommand)]
 pub enum NodeCommand {
     /// Add a broker or controller node to the cluster.
-    Add,
+    Add(NodeAddArgs),
     /// Remove a broker or controller node from the cluster.
-    Remove,
+    Remove(NodeRemoveArgs),
 }
 
-/// Execute `ksmith node` (stub in Phase 0).
-pub async fn run(_args: NodeArgs) -> anyhow::Result<()> {
-    bail!("`ksmith node` is not implemented yet")
+/// Arguments for `ksmith node add`.
+#[derive(Debug, Args)]
+pub struct NodeAddArgs {
+    /// Hostname or IP address of the node to join.
+    pub host: String,
+
+    /// Cluster role assigned to the new node.
+    #[arg(long, value_enum, default_value_t = NodeRoleArg::Broker)]
+    pub role: NodeRoleArg,
+
+    /// Path to `ksmith.toml`.
+    #[arg(long, default_value = "./ksmith.toml")]
+    pub config: PathBuf,
+
+    /// Directory containing generated Docker Swarm stack files.
+    #[arg(long, default_value = DEFAULT_STACK_DIR)]
+    pub stack_dir: PathBuf,
+
+    /// Validate topology without running Swarm or KRaft commands.
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+}
+
+/// Arguments for `ksmith node remove`.
+#[derive(Debug, Args)]
+pub struct NodeRemoveArgs {
+    /// Hostname or IP address of the node to remove.
+    pub host: String,
+
+    /// Allow removing a controller even if quorum drops below 3 or becomes even.
+    #[arg(long, default_value_t = false)]
+    pub force: bool,
+
+    /// Path to `ksmith.toml`.
+    #[arg(long, default_value = "./ksmith.toml")]
+    pub config: PathBuf,
+
+    /// Directory containing generated Docker Swarm stack files.
+    #[arg(long, default_value = DEFAULT_STACK_DIR)]
+    pub stack_dir: PathBuf,
+
+    /// Validate topology without running Swarm or KRaft commands.
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+}
+
+/// Execute `ksmith node` add/remove operations against the cluster config and Swarm.
+///
+/// - `args`: parsed node subcommand (`add` or `remove`) and flags.
+///
+/// # Example
+/// ```no_run
+/// # async fn example() -> anyhow::Result<()> {
+/// use std::path::PathBuf;
+/// use ksmith_cli::commands::node::{NodeAddArgs, NodeArgs, NodeCommand, NodeRoleArg, run};
+///
+/// run(NodeArgs {
+///     command: NodeCommand::Add(NodeAddArgs {
+///         host: "vps-4".to_string(),
+///         role: NodeRoleArg::Broker,
+///         config: PathBuf::from("./ksmith.toml"),
+///         stack_dir: PathBuf::from("./ksmith-stack"),
+///         dry_run: true,
+///     }),
+/// }).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn run(args: NodeArgs) -> anyhow::Result<()> {
+    match args.command {
+        NodeCommand::Add(add_args) => run_add(add_args).await,
+        NodeCommand::Remove(remove_args) => run_remove(remove_args).await,
+    }
+}
+
+async fn run_add(args: NodeAddArgs) -> anyhow::Result<()> {
+    let mut config = ClusterConfig::load(&args.config)?;
+    let runner = ShellCommandRunner;
+    let role: NodeRole = args.role.into();
+
+    add_node(
+        &mut config,
+        &runner,
+        &args.stack_dir,
+        &args.host,
+        role,
+        args.dry_run,
+    )
+    .await?;
+
+    if !args.dry_run {
+        config.save(&args.config)?;
+    }
+
+    println!(
+        "{} node '{}' as {}",
+        if args.dry_run { "Validated addition of" } else { "Added" },
+        args.host,
+        role
+    );
+    Ok(())
+}
+
+async fn run_remove(args: NodeRemoveArgs) -> anyhow::Result<()> {
+    let mut config = ClusterConfig::load(&args.config)?;
+    let runner = ShellCommandRunner;
+
+    remove_node(
+        &mut config,
+        &runner,
+        &args.stack_dir,
+        &args.host,
+        args.force,
+        args.dry_run,
+    )
+    .await?;
+
+    if !args.dry_run {
+        config.save(&args.config)?;
+    }
+
+    println!(
+        "{} node '{}'",
+        if args.dry_run { "Validated removal of" } else { "Removed" },
+        args.host
+    );
+    Ok(())
 }
