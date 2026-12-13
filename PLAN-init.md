@@ -44,13 +44,13 @@ ksmith/
   - [x] `dev/` directory created with placeholder compose files (not yet functional)
 - Done when: `cargo build --workspace` succeeds; `ksmith --help` lists all subcommands.
 
-### Phase 1: Config — `ksmith.toml` [STATUS: TODO]
+### Phase 1: Config — `ksmith.toml` [STATUS: DONE]
 - Goal: Cluster settings persisted and loaded from `./ksmith.toml`.
 - Tasks:
-  - [ ] Define schema in `ksmith-config`: node list (host, role), KRaft cluster id,
+  - [x] Define schema in `ksmith-config`: node list (host, role), KRaft cluster id,
         replication defaults, auth settings placeholder, backup target placeholder
-  - [ ] Serde (de)serialization with validation (odd controller count check, etc.)
-  - [ ] `ksmith init` (no-op beyond this phase): writes default `ksmith.toml` if absent,
+  - [x] Serde (de)serialization with validation (odd controller count check, etc.)
+  - [x] `ksmith init` (no-op beyond this phase): writes default `ksmith.toml` if absent,
         errors clearly if present and `--force` not passed
 - Done when: `cargo test -p ksmith-config` passes; running `ksmith init` twice without
   `--force` is a clean error, not a crash.
