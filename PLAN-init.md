@@ -140,19 +140,19 @@ ksmith/
 - Done when: inspecting a topic/partition shows messages without affecting any
   consumer group's committed offset (verified by checking offsets unchanged).
 
-### Phase 8: Backup — create/list/get [STATUS: TODO]
+### Phase 8: Backup — create/list/get [STATUS: DONE]
 - Goal: full-cluster and per-topic backups land in local fs or S3 via OpenDAL.
 - Tasks:
-  - [ ] `ksmith-backup`: OpenDAL operator setup for `fs` and `s3` backends
+  - [x] `ksmith-backup`: OpenDAL operator setup for `fs` and `s3` backends
         (backend + credentials from `ksmith.toml`)
-  - [ ] Backup bundle format: `metadata.json` containing — per-topic configs
+  - [x] Backup bundle format: `metadata.json` containing — per-topic configs
         (partitions/RF/retention/etc.), ACLs, SCRAM user list (usernames only, never
         secrets), cluster-level info (KRaft cluster id, broker count/roles,
         `ksmith.toml` snapshot), and optionally consumer-group offsets — plus one
         message-log file per partition (using `kafka-tail` from-beginning reads)
-  - [ ] `ksmith backup create [name] --scope full|topic <name>` (name defaults to
+  - [x] `ksmith backup create [name] --scope full|topic <name>` (name defaults to
         timestamp+scope)
-  - [ ] `ksmith backup list`, `ksmith backup get <name>` (shows bundle metadata/size)
+  - [x] `ksmith backup list`, `ksmith backup get <name>` (shows bundle metadata/size)
 - Done when: a full backup and a per-topic backup both produce a readable bundle in
   both local-fs and S3 (rustfs-simulated) targets; `backup list`/`get` reflect them.
 
