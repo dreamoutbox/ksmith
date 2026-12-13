@@ -16,6 +16,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 dialoguer.workspace = true
 futures.workspace = true
 kafka-tail.workspace = true

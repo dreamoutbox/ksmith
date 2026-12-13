@@ -15,6 +15,26 @@ Define a shell alias so you do not have to repeat `DOCKER_HOST` and `--config` o
 alias devksmith="DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli -- --config ./dev/workspace/ksmith.toml"
 ```
 
+## Shell Autocomplete
+
+Generate shell completions with `ksmith autocomplete` (defaults to `$SHELL` when no shell argument is given; supported: `bash`, `zsh`, `fish`, `powershell`, `elvish`):
+
+```bash
+# Bash (current session)
+source <(cargo run -q -p ksmith-cli -- autocomplete bash)
+
+# Bash (persistent)
+cargo run -q -p ksmith-cli -- autocomplete bash > ~/.local/share/bash-completion/completions/ksmith
+
+# Zsh (ensure ~/.zsh/completions is in $fpath before compinit)
+cargo run -q -p ksmith-cli -- autocomplete zsh > ~/.zsh/completions/_ksmith
+
+# Fish
+cargo run -q -p ksmith-cli -- autocomplete fish > ~/.config/fish/completions/ksmith.fish
+```
+
+If you installed `ksmith` (`cargo install --path crates/ksmith-cli`), replace `cargo run -q -p ksmith-cli --` with `ksmith`.
+
 ## 1. Start DIND Swarm + rustfs
 
 ```bash

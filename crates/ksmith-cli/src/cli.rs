@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{
     auth::{AuthArgs, AuthCommand},
+    autocomplete::AutocompleteArgs,
     backup::{BackupArgs, BackupCommand},
     consumer::ConsumerArgs,
     init::InitArgs,
@@ -116,6 +117,7 @@ fn apply_config_to_command(command: &mut RootCommand, config: PathBuf) {
             BackupCommand::Get(inner) => inner.config = config,
             BackupCommand::Restore(inner) => inner.config = config,
         },
+        RootCommand::Autocomplete(_) => {}
     }
 }
 
@@ -140,4 +142,6 @@ pub enum RootCommand {
     Messages(MessagesArgs),
     /// Create, list, inspect, and restore cluster/topic backups.
     Backup(BackupArgs),
+    /// Generate shell completion scripts for ksmith.
+    Autocomplete(AutocompleteArgs),
 }

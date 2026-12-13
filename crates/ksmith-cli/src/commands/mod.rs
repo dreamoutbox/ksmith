@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod autocomplete;
 pub mod backup;
 pub mod consumer;
 pub mod init;
@@ -22,5 +23,6 @@ pub async fn dispatch(command: RootCommand) -> anyhow::Result<()> {
         RootCommand::Consumer(args) => consumer::run(args).await,
         RootCommand::Messages(args) => messages::run(args).await,
         RootCommand::Backup(args) => backup::run(args).await,
+        RootCommand::Autocomplete(args) => autocomplete::run(args),
     }
 }
