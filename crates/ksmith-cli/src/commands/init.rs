@@ -13,9 +13,10 @@ use ksmith_config::{
     validate_cluster_config,
 };
 use ksmith_swarm::{
-    NODE_HOST_LABEL_KEY, STACK_COMPOSE_FILENAME, ShellCommandRunner, deploy_stack_with_env,
-    fetch_join_token, generate_stack_for_dir, health_check_brokers, init_swarm, join_swarm,
-    label_swarm_node, list_swarm_nodes, write_stack_files,
+    BrokerHealthProgress, NODE_HOST_LABEL_KEY, STACK_COMPOSE_FILENAME, ShellCommandRunner,
+    deploy_stack_with_env, fetch_join_token, generate_stack_for_dir,
+    health_check_brokers_with_progress, init_swarm, join_swarm, label_swarm_node,
+    list_swarm_nodes, write_stack_files,
 };
 
 const DEFAULT_CLUSTER_NAME: &str = "ksmith-cluster";
@@ -23,6 +24,7 @@ const DEFAULT_STACK_DIR: &str = "./ksmith-stack";
 const SWARM_MANAGER_PORT: u16 = 2377;
 const MULTI_NODE_DEFAULT_PARTITIONS: i32 = 3;
 const MULTI_NODE_DEFAULT_RF: i32 = 3;
+const HEALTH_HEARTBEAT_EVERY_ATTEMPTS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopologyChoice {
@@ -137,8 +139,10 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
     let mut config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
     let generated_admin_pw = configure_auth(&mut config, &args)?;
     configure_backup_schedule(&mut config, &args)?;
+    eprintln!("Writing cluster config to {}...", args.config.display());
     config.save_if_absent(&args.config, args.force)?;
 
+    eprintln!("Generating stack files in {}...", args.stack_dir.display());
     let generated = generate_stack_for_dir(&config, &args.stack_dir)?;
     write_stack_files(&args.stack_dir, &generated)?;
 
@@ -195,6 +199,10 @@ fn configure_auth(config: &mut ClusterConfig, args: &InitArgs) -> anyhow::Result
         config.auth.admin_user = admin_user.clone();
     }
 
+    eprintln!(
+        "Generating TLS certificates in {}...",
+        config.auth.cert_dir.display()
+    );
     let bundle = generate_cluster_certs(config)?;
     bundle.write_to_dir(&config.auth.cert_dir)?;
 
@@ -256,9 +264,11 @@ async fn deploy_cluster(
     deploy_password: Option<&str>,
 ) -> anyhow::Result<()> {
     let runner = ShellCommandRunner;
+    eprintln!("Checking Docker Swarm status...");
     init_swarm(&runner, args.advertise_addr.as_deref()).await?;
 
     if config.nodes.len() > 1 {
+        eprintln!("Inspecting Docker Swarm nodes...");
         let mut swarm_nodes = list_swarm_nodes(&runner).await?;
         let manager_host = args
             .advertise_addr
@@ -268,9 +278,16 @@ async fn deploy_cluster(
 
         let mut joined_any = false;
         for node in config.nodes.iter().skip(1) {
-            if swarm_nodes.iter().any(|existing| existing.matches_host(&node.host)) {
+            if swarm_nodes
+                .iter()
+                .any(|existing| existing.matches_host(&node.host))
+            {
                 continue;
             }
+            eprintln!(
+                "Joining node '{}' to Docker Swarm ({manager_addr})...",
+                node.host
+            );
             let token = fetch_join_token(&runner, node.role).await?;
             join_swarm(&runner, &node.host, &manager_addr, &token).await?;
             joined_any = true;
@@ -290,6 +307,10 @@ async fn deploy_cluster(
                     node.host
                 );
             };
+            eprintln!(
+                "Labeling Swarm node '{}' ({NODE_HOST_LABEL_KEY}={})...",
+                swarm_node.hostname, node.host
+            );
             label_swarm_node(&runner, &swarm_node.id, NODE_HOST_LABEL_KEY, &node.host).await?;
         }
     }
@@ -299,10 +320,80 @@ async fn deploy_cluster(
     if let Some(password) = deploy_password {
         deploy_envs.push((SASL_PASSWORD_ENV, password));
     }
+    eprintln!(
+        "Deploying stack '{}' from {}...",
+        config.cluster_name,
+        compose_path.display()
+    );
     deploy_stack_with_env(&runner, &config.cluster_name, &compose_path, &deploy_envs).await?;
-    health_check_brokers(&runner, &config.cluster_name, config.broker_nodes().len()).await?;
+
+    let expected_brokers = config.broker_nodes().len();
+    eprintln!(
+        "Waiting for {expected_brokers} broker(s) in stack '{}' to become ready...",
+        config.cluster_name
+    );
+    let mut last_snapshot = None;
+    health_check_brokers_with_progress(
+        &runner,
+        &config.cluster_name,
+        expected_brokers,
+        |progress| {
+            if let Some(line) = format_health_progress_line(progress, &mut last_snapshot) {
+                eprintln!("{line}");
+            }
+        },
+    )
+    .await?;
 
     Ok(())
+}
+
+fn format_health_progress_line(
+    progress: &BrokerHealthProgress,
+    last_snapshot: &mut Option<(usize, usize, usize)>,
+) -> Option<String> {
+    let snapshot = (
+        progress.ready_brokers,
+        progress.ready_controllers,
+        progress.total_controllers,
+    );
+    let changed = *last_snapshot != Some(snapshot);
+    let is_heartbeat = progress.attempt % HEALTH_HEARTBEAT_EVERY_ATTEMPTS == 0;
+
+    if !changed && !progress.is_ready() && progress.attempt != 1 && !is_heartbeat {
+        return None;
+    }
+
+    let previous_was_same = !changed && progress.attempt > 1;
+    *last_snapshot = Some(snapshot);
+
+    let counts = if progress.total_controllers > 0 {
+        format!(
+            "brokers {}/{}, controllers {}/{}",
+            progress.ready_brokers,
+            progress.expected_brokers,
+            progress.ready_controllers,
+            progress.total_controllers
+        )
+    } else {
+        format!(
+            "brokers {}/{}",
+            progress.ready_brokers, progress.expected_brokers
+        )
+    };
+
+    let status = if progress.is_ready() {
+        "Kafka services ready"
+    } else if previous_was_same {
+        "Still waiting for Kafka services"
+    } else {
+        "Waiting for Kafka services"
+    };
+
+    Some(format!(
+        "  [{}/{}] {status} ({counts})",
+        progress.attempt, progress.max_attempts
+    ))
 }
 
 fn prompt_cluster_setup(prompter: &InteractivePrompter) -> anyhow::Result<(String, Option<String>)> {

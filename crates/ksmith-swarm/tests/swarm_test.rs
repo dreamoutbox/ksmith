@@ -6,10 +6,11 @@ use std::path::Path;
 
 use ksmith_config::{ClusterConfig, NodeConfig, NodeRole};
 use ksmith_swarm::{
-    CommandFuture, CommandOutput, CommandRunner, ENTRYPOINT_SCRIPT_FILENAME, NODE_HOST_LABEL_KEY,
-    STACK_COMPOSE_FILENAME, SwarmError, SwarmState, add_node, controller_directory_id,
-    detect_swarm_state, generate_stack, generate_stack_for_dir, health_check_brokers_with_retries,
-    init_swarm, label_swarm_node, list_swarm_nodes, remove_node, write_stack_files,
+    BrokerHealthProgress, CommandFuture, CommandOutput, CommandRunner, ENTRYPOINT_SCRIPT_FILENAME,
+    NODE_HOST_LABEL_KEY, STACK_COMPOSE_FILENAME, SwarmError, SwarmState, add_node,
+    controller_directory_id, detect_swarm_state, generate_stack, generate_stack_for_dir,
+    health_check_brokers_with_retries, health_check_brokers_with_retries_and_progress, init_swarm,
+    label_swarm_node, list_swarm_nodes, remove_node, write_stack_files,
 };
 use serde_yaml::Value;
 use tempfile::TempDir;
@@ -52,6 +53,14 @@ impl MockCommandRunner {
         F: Fn(&str, &[&str]) -> Option<CommandOutput> + Send + Sync + 'static,
     {
         self.rules.push(Box::new(rule));
+        self
+    }
+
+    fn with_queued_responses(self, responses: Vec<CommandOutput>) -> Self {
+        self.queued
+            .lock()
+            .expect("lock queued")
+            .extend(responses);
         self
     }
 
@@ -658,5 +667,51 @@ async fn list_swarm_nodes_and_label_swarm_node_parse_and_update() {
             .iter()
             .any(|l| l == "docker node update --label-add ksmith.host=10.0.0.2 id-2"),
         "expected node label update, got: {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn health_check_brokers_reports_controller_and_broker_progress_across_attempts() {
+    let runner = MockCommandRunner::new().with_queued_responses(vec![
+        ok_out(
+            "prod_controller-1 0/1\nprod_controller-2 1/1\nprod_broker-1 0/1\nprod_broker-2 0/1\n",
+        ),
+        ok_out(
+            "prod_controller-1 1/1\nprod_controller-2 1/1\nprod_broker-1 1/1\nprod_broker-2 1/1\n",
+        ),
+    ]);
+
+    let mut snapshots = Vec::new();
+    health_check_brokers_with_retries_and_progress(
+        &runner,
+        "prod",
+        2,
+        5,
+        Duration::ZERO,
+        |progress| snapshots.push(*progress),
+    )
+    .await
+    .expect("brokers should become ready on second attempt");
+
+    assert_eq!(
+        snapshots,
+        vec![
+            BrokerHealthProgress {
+                attempt: 1,
+                max_attempts: 5,
+                ready_brokers: 0,
+                expected_brokers: 2,
+                ready_controllers: 1,
+                total_controllers: 2,
+            },
+            BrokerHealthProgress {
+                attempt: 2,
+                max_attempts: 5,
+                ready_brokers: 2,
+                expected_brokers: 2,
+                ready_controllers: 2,
+                total_controllers: 2,
+            },
+        ]
     );
 }

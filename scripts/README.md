@@ -1,6 +1,6 @@
 # DEV README
 
-alias the ksmith cli dev command instead of writing verbose one:
+alias the dev ksmith cli command instead of writing verbose one:
 
 ```shell
 alias devksmith="DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli --"

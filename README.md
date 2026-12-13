@@ -65,8 +65,8 @@ backend = "s3"
 s3_endpoint = "http://localhost:9000"
 s3_bucket = "kafka-backups"
 s3_region = "us-east-1"
-s3_access_key = "rustfs"
-s3_secret_key = "rustfs"
+s3_access_key = "rustfsrustfs"
+s3_secret_key = "rustfsrustfs"
 ```
 
 Run backup and restore commands against the configured `rustfs` target:

@@ -123,6 +123,20 @@ fn ksmith_init_enable_auth_generates_certs_and_sasl_ssl_stack_without_storing_pa
 
     let compose = std::fs::read_to_string(stack_dir.join("kafka-stack.yml")).expect("read stack");
     assert!(compose.contains("SASL_SSL://0.0.0.0:9092"));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Generating TLS certificates"),
+        "stderr should report TLS cert generation, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("Writing cluster config"),
+        "stderr should report writing cluster config, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("Generating stack files"),
+        "stderr should report stack file generation, got: {stderr}"
+    );
 }
 
 #[test]

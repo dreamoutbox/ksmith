@@ -6,8 +6,8 @@ use tokio::time::sleep;
 use tracing::info;
 
 use crate::{
-    CommandRunner, SwarmError, SwarmNodeInfo, SwarmState, detect_swarm_state, run_checked,
-    run_checked_with_env,
+    BrokerHealthProgress, CommandRunner, SwarmError, SwarmNodeInfo, SwarmState,
+    detect_swarm_state, run_checked, run_checked_with_env,
 };
 
 const DEFAULT_HEALTH_MAX_ATTEMPTS: usize = 60;
@@ -84,6 +84,7 @@ pub async fn init_swarm(
         args.push(addr);
     }
 
+    info!("Initializing Docker Swarm");
     run_checked(runner, "docker", &args).await?;
     Ok(())
 }
@@ -114,6 +115,7 @@ pub async fn join_swarm(
     manager_addr: &str,
     join_token: &str,
 ) -> Result<(), SwarmError> {
+    info!(host, manager_addr, "Joining node to Docker Swarm");
     if is_local_host(host) {
         run_checked(
             runner,
@@ -251,6 +253,7 @@ pub async fn label_swarm_node(
     value: &str,
 ) -> Result<(), SwarmError> {
     let label_arg = format!("{key}={value}");
+    info!(node_id, label = %label_arg, "Labeling Docker Swarm node");
     run_checked(
         runner,
         "docker",
@@ -316,6 +319,7 @@ pub async fn deploy_stack_with_env(
     envs: &[(&str, &str)],
 ) -> Result<(), SwarmError> {
     let compose_str = compose_path.to_string_lossy();
+    info!(stack_name, compose_path = %compose_str, "Deploying Docker Swarm stack");
     run_checked_with_env(
         runner,
         "docker",
@@ -383,12 +387,46 @@ pub async fn health_check_brokers(
     stack_name: &str,
     expected_count: usize,
 ) -> Result<(), SwarmError> {
-    health_check_brokers_with_retries(
+    health_check_brokers_with_progress(runner, stack_name, expected_count, |_| {}).await
+}
+
+/// Polls Docker Swarm until at least `expected_count` broker services report healthy replicas,
+/// invoking `on_progress` after each poll.
+///
+/// - `runner`: command execution backend.
+/// - `stack_name`: deployed Swarm stack name.
+/// - `expected_count`: number of broker or combined services expected to be ready.
+/// - `on_progress`: callback receiving a [`BrokerHealthProgress`] snapshot on each poll.
+///
+/// # Example
+/// ```no_run
+/// use ksmith_swarm::{ShellCommandRunner, health_check_brokers_with_progress};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// health_check_brokers_with_progress(&runner, "ksmith-cluster", 3, |progress| {
+///     eprintln!("brokers {}/{}", progress.ready_brokers, progress.expected_brokers);
+/// })
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn health_check_brokers_with_progress<F>(
+    runner: &dyn CommandRunner,
+    stack_name: &str,
+    expected_count: usize,
+    on_progress: F,
+) -> Result<(), SwarmError>
+where
+    F: FnMut(&BrokerHealthProgress),
+{
+    health_check_brokers_with_retries_and_progress(
         runner,
         stack_name,
         expected_count,
         DEFAULT_HEALTH_MAX_ATTEMPTS,
         DEFAULT_HEALTH_POLL_INTERVAL,
+        on_progress,
     )
     .await
 }
@@ -419,6 +457,59 @@ pub async fn health_check_brokers_with_retries(
     max_attempts: usize,
     interval: Duration,
 ) -> Result<(), SwarmError> {
+    health_check_brokers_with_retries_and_progress(
+        runner,
+        stack_name,
+        expected_count,
+        max_attempts,
+        interval,
+        |_| {},
+    )
+    .await
+}
+
+/// Polls Docker Swarm broker service replicas with caller-configured retry count, delay,
+/// and progress callback.
+///
+/// - `runner`: command execution backend.
+/// - `stack_name`: deployed Swarm stack name.
+/// - `expected_count`: minimum number of ready broker services required.
+/// - `max_attempts`: maximum polling iterations before returning [`SwarmError::HealthCheckTimeout`].
+/// - `interval`: delay between consecutive polling attempts.
+/// - `on_progress`: callback invoked with a [`BrokerHealthProgress`] snapshot on each poll.
+///
+/// # Example
+/// ```no_run
+/// use std::time::Duration;
+/// use ksmith_swarm::{ShellCommandRunner, health_check_brokers_with_retries_and_progress};
+///
+/// # async fn example() -> Result<(), ksmith_swarm::SwarmError> {
+/// let runner = ShellCommandRunner;
+/// health_check_brokers_with_retries_and_progress(
+///     &runner,
+///     "ksmith-cluster",
+///     1,
+///     3,
+///     Duration::from_secs(1),
+///     |progress| {
+///         eprintln!("attempt {}/{}", progress.attempt, progress.max_attempts);
+///     },
+/// )
+/// .await?;
+/// # Ok(())
+/// # }
+/// ```
+pub async fn health_check_brokers_with_retries_and_progress<F>(
+    runner: &dyn CommandRunner,
+    stack_name: &str,
+    expected_count: usize,
+    max_attempts: usize,
+    interval: Duration,
+    mut on_progress: F,
+) -> Result<(), SwarmError>
+where
+    F: FnMut(&BrokerHealthProgress),
+{
     let attempts = max_attempts.max(1);
     let mut last_ready = 0usize;
 
@@ -436,8 +527,23 @@ pub async fn health_check_brokers_with_retries(
         )
         .await?;
 
-        last_ready = count_ready_brokers(&output.stdout);
-        if last_ready >= expected_count {
+        let progress =
+            build_health_progress(&output.stdout, attempt + 1, attempts, expected_count);
+        last_ready = progress.ready_brokers;
+
+        info!(
+            stack_name,
+            attempt = progress.attempt,
+            max_attempts = progress.max_attempts,
+            ready_brokers = progress.ready_brokers,
+            expected_brokers = progress.expected_brokers,
+            ready_controllers = progress.ready_controllers,
+            total_controllers = progress.total_controllers,
+            "Polled Kafka stack service readiness"
+        );
+        on_progress(&progress);
+
+        if progress.is_ready() {
             return Ok(());
         }
 
@@ -453,7 +559,12 @@ pub async fn health_check_brokers_with_retries(
     })
 }
 
-fn count_ready_brokers(stdout: &str) -> usize {
+fn build_health_progress(
+    stdout: &str,
+    attempt: usize,
+    max_attempts: usize,
+    expected_brokers: usize,
+) -> BrokerHealthProgress {
     let entries: Vec<(&str, bool)> = stdout
         .lines()
         .filter_map(parse_service_readiness)
@@ -463,8 +574,8 @@ fn count_ready_brokers(stdout: &str) -> usize {
         .iter()
         .any(|(name, _)| name.contains("broker-") || name.contains("kafka-"));
 
-    entries
-        .into_iter()
+    let ready_brokers = entries
+        .iter()
         .filter(|(name, ready)| {
             if !*ready {
                 return false;
@@ -474,7 +585,25 @@ fn count_ready_brokers(stdout: &str) -> usize {
             }
             !name.contains("controller-")
         })
-        .count()
+        .count();
+
+    let total_controllers = entries
+        .iter()
+        .filter(|(name, _)| name.contains("controller-"))
+        .count();
+    let ready_controllers = entries
+        .iter()
+        .filter(|(name, ready)| *ready && name.contains("controller-"))
+        .count();
+
+    BrokerHealthProgress {
+        attempt,
+        max_attempts,
+        ready_brokers,
+        expected_brokers,
+        ready_controllers,
+        total_controllers,
+    }
 }
 
 fn parse_service_readiness(line: &str) -> Option<(&str, bool)> {
