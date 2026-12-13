@@ -80,14 +80,14 @@ ksmith/
   `ksmith node add`/`remove` correctly grows/shrinks a running dev cluster without
   data loss on remaining partitions.
 
-### Phase 3: Topic/partition admin [STATUS: TODO]
+### Phase 3: Topic/partition admin [STATUS: DONE]
 - Goal: `ksmith topic` and `ksmith partitions` commands work end-to-end.
 - Tasks:
-  - [ ] `ksmith-admin`: `rdkafka` AdminClient wrapper — create/describe/delete topic
-  - [ ] `ksmith topic create <name>` with defaults (e.g. 3 partitions / RF=3, or 1/1 for
+  - [x] `ksmith-admin`: `rdkafka` AdminClient wrapper — create/describe/delete topic
+  - [x] `ksmith topic create <name>` with defaults (e.g. 3 partitions / RF=3, or 1/1 for
         single-node) overridable via `--partitions`/`--replication-factor`
-  - [ ] `ksmith topic get <name>`, `ksmith topic delete <name>`
-  - [ ] `ksmith partitions get <name>` — leader/ISR/offsets per partition
+  - [x] `ksmith topic get <name>`, `ksmith topic delete <name>`
+  - [x] `ksmith partitions get <name>` — leader/ISR/offsets per partition
 - Done when: integration test against the dev cluster (Phase 11, or a local single-node
   cluster) creates, describes, and deletes a topic; partition inspection shows correct
   leader/replica info.
