@@ -14,6 +14,13 @@ use crate::{
 /// Default Apache Kafka container image used for cluster deployments.
 pub const DEFAULT_KAFKA_IMAGE: &str = "apache/kafka:4.4.0";
 
+/// Default JVM heap flags applied to Kafka controller and broker containers.
+pub const DEFAULT_KAFKA_HEAP_OPTS: &str = "-Xmx256m -Xms256m";
+
+fn default_kafka_heap_opts() -> String {
+    DEFAULT_KAFKA_HEAP_OPTS.to_string()
+}
+
 const MULTI_NODE_CONTROLLER_QUORUM_SIZE: usize = 3;
 const MULTI_NODE_DEFAULT_PARTITIONS: i32 = 3;
 const MULTI_NODE_DEFAULT_RF: i32 = 3;
@@ -50,6 +57,9 @@ pub struct ClusterConfig {
     pub cluster_id: String,
     /// Container image tag used for Kafka controller and broker services.
     pub kafka_image: String,
+    /// JVM heap options passed as `KAFKA_HEAP_OPTS` to Kafka containers.
+    #[serde(default = "default_kafka_heap_opts")]
+    pub kafka_heap_opts: String,
     /// Ordered list of nodes participating in the cluster.
     pub nodes: Vec<NodeConfig>,
     /// Default partition and replication factor settings for new topics.
@@ -81,6 +91,7 @@ impl ClusterConfig {
             cluster_name: cluster_name.into(),
             cluster_id: generate_cluster_id(),
             kafka_image: DEFAULT_KAFKA_IMAGE.to_string(),
+            kafka_heap_opts: default_kafka_heap_opts(),
             nodes: vec![NodeConfig::default()],
             defaults: TopicDefaults::default(),
             auth: AuthConfig::default(),
@@ -138,6 +149,7 @@ impl ClusterConfig {
             cluster_name: cluster_name.into(),
             cluster_id: generate_cluster_id(),
             kafka_image: DEFAULT_KAFKA_IMAGE.to_string(),
+            kafka_heap_opts: default_kafka_heap_opts(),
             nodes,
             defaults,
             auth: AuthConfig::default(),

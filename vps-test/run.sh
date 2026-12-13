@@ -87,6 +87,16 @@ done
 echo "==> Verifying Docker Swarm nodes..."
 run_ssh "$MANAGER_PUB" "$MANAGER_KEY" "docker node ls"
 
+echo "==> Cleaning previous '$CLUSTER_NAME' stack and volumes across nodes..."
+run_ssh "$MANAGER_PUB" "$MANAGER_KEY" \
+  "bash -s -- '$CLUSTER_NAME'" < "$SCRIPT_DIR/remote-cleanup-stack.sh"
+for i in "${!PUBLIC_IPS[@]}"; do
+  pub="${PUBLIC_IPS[$i]}"
+  key="${SSH_KEYS[$i]}"
+  run_ssh "$pub" "$key" \
+    "bash -s -- '$CLUSTER_NAME'" < "$SCRIPT_DIR/remote-cleanup-volumes.sh"
+done
+
 NODES_ARG="${PRIVATE_IPS[0]},${PRIVATE_IPS[1]},${PRIVATE_IPS[2]}"
 EXTRA_NODE_PRIV="${PRIVATE_IPS[3]:-}"
 

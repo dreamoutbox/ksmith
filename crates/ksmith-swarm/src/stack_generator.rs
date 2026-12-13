@@ -718,6 +718,10 @@ fn base_environment(
         bootstrap_servers.to_string(),
     );
     env.insert("KAFKA_LOG_DIRS".to_string(), KAFKA_DATA_DIR.to_string());
+    let heap_opts = config.kafka_heap_opts.trim();
+    if !heap_opts.is_empty() {
+        env.insert("KAFKA_HEAP_OPTS".to_string(), heap_opts.to_string());
+    }
     env.insert(
         "KSMITH_FORMAT_MODE".to_string(),
         format_mode.as_str().to_string(),

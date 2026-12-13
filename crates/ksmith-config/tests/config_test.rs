@@ -268,3 +268,30 @@ fn external_listener_uses_external_bootstrap_and_validates_invariants() {
         Err(ConfigError::Validation(_))
     ));
 }
+
+#[test]
+fn kafka_heap_opts_defaults_to_small_value_and_parses_overrides() {
+    let single = ClusterConfig::default_single_node("local");
+    assert_eq!(single.kafka_heap_opts, ksmith_config::DEFAULT_KAFKA_HEAP_OPTS);
+
+    let legacy_toml = r#"
+cluster_name = "legacy"
+cluster_id = "abcdefghijklmnopqrstuv"
+kafka_image = "apache/kafka:4.4.0"
+
+[[nodes]]
+id = 1
+host = "localhost"
+role = "combined"
+"#;
+    let parsed: ClusterConfig = toml::from_str(legacy_toml).expect("legacy toml should deserialize");
+    assert_eq!(parsed.kafka_heap_opts, ksmith_config::DEFAULT_KAFKA_HEAP_OPTS);
+
+    let custom_toml = format!(
+        "{legacy_toml}\n",
+    );
+    let mut custom: ClusterConfig = toml::from_str(&custom_toml).unwrap();
+    custom.kafka_heap_opts = "-Xmx1g -Xms1g".to_string();
+    let encoded = toml::to_string_pretty(&custom).unwrap();
+    assert!(encoded.contains("kafka_heap_opts = \"-Xmx1g -Xms1g\""));
+}

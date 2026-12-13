@@ -762,3 +762,41 @@ fn multi_node_external_listener_exposes_external_ports_and_sasl_jaas() {
             .contains("listener.name.external.scram-sha-512.sasl.jaas.config=${JAAS_LINE}")
     );
 }
+
+#[test]
+fn stack_sets_configured_kafka_heap_opts_and_omits_when_empty() {
+    let mut single = ClusterConfig::default_single_node("heap-test");
+    let single_stack = generate_stack(&single).expect("single-node stack generation");
+    let single_yaml: serde_yaml::Value = serde_yaml::from_str(&single_stack.compose_yaml).unwrap();
+    assert_eq!(
+        single_yaml["services"]["kafka-1"]["environment"]["KAFKA_HEAP_OPTS"].as_str(),
+        Some(ksmith_config::DEFAULT_KAFKA_HEAP_OPTS)
+    );
+
+    let hosts = vec![
+        "10.0.0.1".to_string(),
+        "10.0.0.2".to_string(),
+        "10.0.0.3".to_string(),
+    ];
+    let mut multi = ClusterConfig::default_multi_node("heap-multi", &hosts).unwrap();
+    multi.kafka_heap_opts = "-Xmx512m -Xms512m".to_string();
+    let custom_stack = generate_stack(&multi).expect("custom heap stack");
+    let custom_yaml: serde_yaml::Value = serde_yaml::from_str(&custom_stack.compose_yaml).unwrap();
+    assert_eq!(
+        custom_yaml["services"]["controller-1"]["environment"]["KAFKA_HEAP_OPTS"].as_str(),
+        Some("-Xmx512m -Xms512m")
+    );
+    assert_eq!(
+        custom_yaml["services"]["broker-1"]["environment"]["KAFKA_HEAP_OPTS"].as_str(),
+        Some("-Xmx512m -Xms512m")
+    );
+
+    single.kafka_heap_opts = "   ".to_string();
+    let empty_stack = generate_stack(&single).expect("empty heap stack");
+    let empty_yaml: serde_yaml::Value = serde_yaml::from_str(&empty_stack.compose_yaml).unwrap();
+    assert!(
+        empty_yaml["services"]["kafka-1"]["environment"]
+            .get("KAFKA_HEAP_OPTS")
+            .is_none()
+    );
+}

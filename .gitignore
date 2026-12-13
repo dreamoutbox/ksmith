@@ -3,3 +3,4 @@
 dev-vps.txt
 vps-test/keys/
 vps-test/target.txt
+*.log

@@ -18,16 +18,7 @@ ksmith --version
 echo "--- Test shell autocomplete ---"
 ksmith autocomplete bash >/dev/null
 
-echo "--- Clean any previous test stack and workspace ---"
-if docker stack ls --format '{{.Name}}' | grep -qx "$CLUSTER_NAME"; then
-  docker stack rm "$CLUSTER_NAME"
-  for _ in $(seq 1 30); do
-    if ! docker service ls --format '{{.Name}}' | grep -q "^${CLUSTER_NAME}_"; then
-      break
-    fi
-    sleep 2
-  done
-fi
+echo "--- Prepare test workspace ---"
 rm -rf "$HOME/ksmith-vps-test"
 mkdir -p "$HOME/ksmith-vps-test"
 cd "$HOME/ksmith-vps-test"
@@ -47,7 +38,7 @@ ksmith topic get my-topic
 ksmith partitions get my-topic
 
 ksmith producer my-topic --message "hello from ksmith"
-ksmith consumer my-topic --from-beginning --limit 10
+ksmith consumer my-topic --from-beginning --limit 10 --timeout-secs 5
 ksmith messages my-topic --limit 20
 
 echo "--- 3. Manage cluster nodes & SCRAM users ---"
@@ -75,6 +66,6 @@ for _ in $(seq 1 15); do
 done
 
 ksmith backup restore vps-test-backup
-ksmith consumer my-topic --from-beginning --limit 10
+ksmith consumer my-topic --from-beginning --limit 10 --timeout-secs 5
 
 echo "=== VPS README test completed successfully ==="

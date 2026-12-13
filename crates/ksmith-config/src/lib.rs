@@ -15,7 +15,9 @@ pub use auth_config::AuthConfig;
 pub use auth_mechanism::AuthMechanism;
 pub use backup_backend::BackupBackend;
 pub use backup_config::BackupConfig;
-pub use cluster_config::{ClusterConfig, DEFAULT_KAFKA_IMAGE, generate_cluster_id};
+pub use cluster_config::{
+    ClusterConfig, DEFAULT_KAFKA_HEAP_OPTS, DEFAULT_KAFKA_IMAGE, generate_cluster_id,
+};
 pub use config_error::ConfigError;
 pub use node_config::{DEFAULT_BROKER_PORT, DEFAULT_CONTROLLER_PORT, NodeConfig};
 pub use node_role::NodeRole;
