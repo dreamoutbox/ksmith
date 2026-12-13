@@ -1,13 +1,26 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use ksmith_dev_examples::{KafkaEnvConfig, env_or_default};
+use clap::Parser;
+use ksmith_dev_examples::{DEFAULT_KAFKA_TOPIC, KafkaEnvConfig};
 use rdkafka::config::ClientConfig;
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::util::Timeout;
 
 const DEFAULT_MESSAGE: &str = "hello from ksmith dev producer";
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// CLI arguments for the dev producer example.
+#[derive(Debug, Parser)]
+struct ProducerArgs {
+    /// Target Kafka topic name.
+    #[arg(long, env = "KAFKA_TOPIC", default_value = DEFAULT_KAFKA_TOPIC)]
+    topic: String,
+
+    /// Message payload to produce.
+    #[arg(env = "KAFKA_MESSAGE", default_value = DEFAULT_MESSAGE)]
+    message: String,
+}
 
 /// Builds an `rdkafka::producer::FutureProducer` from the resolved environment config.
 ///
@@ -62,14 +75,14 @@ async fn send_message(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args = ProducerArgs::parse();
     let config = KafkaEnvConfig::from_env()?;
-    let message = env_or_default("KAFKA_MESSAGE", DEFAULT_MESSAGE);
     let producer = build_producer(&config)?;
-    let (partition, offset) = send_message(&producer, &config.topic, &message).await?;
+    let (partition, offset) = send_message(&producer, &args.topic, &args.message).await?;
 
     println!(
         "Produced message to topic={} partition={} offset={}",
-        config.topic, partition, offset
+        args.topic, partition, offset
     );
     Ok(())
 }

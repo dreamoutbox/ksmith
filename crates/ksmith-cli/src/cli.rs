@@ -96,6 +96,7 @@ fn apply_config_to_command(command: &mut RootCommand, config: PathBuf) {
         },
         RootCommand::Topic(args) => match &mut args.command {
             TopicCommand::Create(inner) => inner.config = config,
+            TopicCommand::List(inner) => inner.config = config,
             TopicCommand::Get(inner) => inner.config = config,
             TopicCommand::Delete(inner) => inner.config = config,
         },

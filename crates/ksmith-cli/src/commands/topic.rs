@@ -25,6 +25,8 @@ pub struct TopicArgs {
 pub enum TopicCommand {
     /// Create a topic.
     Create(CreateTopicArgs),
+    /// List topics.
+    List(ListTopicsArgs),
     /// Describe a topic.
     Get(GetTopicArgs),
     /// Delete a topic.
@@ -48,6 +50,26 @@ pub struct CreateTopicArgs {
     /// Topic configuration override in `KEY=VALUE` format (repeatable).
     #[arg(long = "config-entry", value_name = "K=V")]
     pub config_entries: Vec<String>,
+
+    /// Path to the cluster configuration file.
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
+    pub config: PathBuf,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
+}
+
+/// Arguments for `ksmith topic list`.
+#[derive(Debug, Args)]
+pub struct ListTopicsArgs {
+    /// Emit topic names as pretty-printed JSON.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
 
     /// Path to the cluster configuration file.
     #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
@@ -128,6 +150,7 @@ pub struct DeleteTopicArgs {
 pub async fn run(args: TopicArgs) -> anyhow::Result<()> {
     match args.command {
         TopicCommand::Create(create_args) => run_create(create_args).await,
+        TopicCommand::List(list_args) => run_list(list_args).await,
         TopicCommand::Get(get_args) => run_get(get_args).await,
         TopicCommand::Delete(delete_args) => run_delete(delete_args).await,
     }
@@ -200,6 +223,29 @@ async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn run_list(args: ListTopicsArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let (_, admin) = load_cluster_and_admin(
+        &args.config,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
+    let topics = admin.list_topics().await?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&topics)?);
+    } else if topics.is_empty() {
+        println!("No topics found");
+    } else {
+        for topic in &topics {
+            println!("{topic}");
+        }
+    }
+
+    format_topic_list_echo(&args).print_if_interactive(prompter.is_interactive() && !args.json);
+    Ok(())
+}
+
 async fn run_get(args: GetTopicArgs) -> anyhow::Result<()> {
     let prompter = InteractivePrompter::from_stdio();
     let name = prompter.require_text(args.name.as_deref(), "topic name")?;
@@ -251,6 +297,14 @@ pub fn format_topic_create_echo(
     }
 
     echo.optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith topic list` command.
+pub fn format_topic_list_echo(args: &ListTopicsArgs) -> CommandEcho {
+    CommandEcho::new(&["topic", "list"])
+        .bool_flag("--json", args.json)
+        .optional_flag("--username", args.username.as_deref())
         .path_flag("--config", &args.config)
 }
 

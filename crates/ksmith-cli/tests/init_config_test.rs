@@ -319,4 +319,22 @@ fn global_config_flag_works_before_between_and_after_subcommands_and_allows_over
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(config_path.exists(), "config written to global --config path");
+
+    let topic_list = Cli::try_parse_from([
+        "ksmith",
+        "--config",
+        "./dev/workspace/ksmith.toml",
+        "topic",
+        "list",
+        "--json",
+    ])
+    .expect("parse topic list with global --config");
+    let RootCommand::Topic(topic_args) = topic_list.into_command() else {
+        panic!("expected topic command");
+    };
+    let ksmith_cli::commands::topic::TopicCommand::List(list_args) = topic_args.command else {
+        panic!("expected topic list");
+    };
+    assert_eq!(list_args.config.to_string_lossy(), "./dev/workspace/ksmith.toml");
+    assert!(list_args.json);
 }

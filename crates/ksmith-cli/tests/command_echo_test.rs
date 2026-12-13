@@ -16,8 +16,8 @@ use ksmith_cli::commands::node::{
 };
 use ksmith_cli::commands::partitions::{GetPartitionsArgs, format_partitions_get_echo};
 use ksmith_cli::commands::topic::{
-    CreateTopicArgs, DeleteTopicArgs, GetTopicArgs, format_topic_create_echo,
-    format_topic_delete_echo, format_topic_get_echo,
+    CreateTopicArgs, DeleteTopicArgs, GetTopicArgs, ListTopicsArgs, format_topic_create_echo,
+    format_topic_delete_echo, format_topic_get_echo, format_topic_list_echo,
 };
 use ksmith_cli::prompt::InteractivePrompter;
 use ksmith_config::NodeRole;
@@ -158,6 +158,19 @@ fn all_subcommand_echo_helpers_include_defaults_and_omit_secrets() {
     assert_eq!(
         topic_del,
         "ksmith topic delete orders --config ./ksmith.toml"
+    );
+
+    let topic_list = format_topic_list_echo(&ListTopicsArgs {
+        json: true,
+        config: cfg.clone(),
+        username: Some("alice".to_string()),
+        password: Some("secret".to_string()),
+    })
+    .render();
+    assert!(!topic_list.contains("secret"));
+    assert_eq!(
+        topic_list,
+        "ksmith topic list --json --username alice --config ./ksmith.toml"
     );
 
     let parts_get = format_partitions_get_echo(

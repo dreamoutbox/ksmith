@@ -23,3 +23,6 @@ futures.workspace = true
 kafka-tail.workspace = true
 rdkafka.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+clap.workspace = true

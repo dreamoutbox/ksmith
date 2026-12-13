@@ -1,12 +1,29 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use clap::Parser;
 use futures::StreamExt;
 use kafka_tail::KafkaTail;
-use ksmith_dev_examples::{KafkaEnvConfig, parse_env_or_default};
+use ksmith_dev_examples::{DEFAULT_KAFKA_TOPIC, KafkaEnvConfig};
 
 const DEFAULT_MAX_MESSAGES: usize = 1;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
+
+/// CLI arguments for the dev consumer example.
+#[derive(Debug, Parser)]
+struct ConsumerArgs {
+    /// Target Kafka topic name.
+    #[arg(long, env = "KAFKA_TOPIC", default_value = DEFAULT_KAFKA_TOPIC)]
+    topic: String,
+
+    /// Maximum number of messages to consume before exiting.
+    #[arg(long, env = "KAFKA_MAX_MESSAGES", default_value_t = DEFAULT_MAX_MESSAGES)]
+    max_messages: usize,
+
+    /// Idle receive timeout in seconds.
+    #[arg(long, env = "KAFKA_TIMEOUT_SECS", default_value_t = DEFAULT_TIMEOUT_SECS)]
+    timeout_secs: u64,
+}
 
 /// Builds a `KafkaTail` consumer starting from the beginning of the configured topic.
 ///
@@ -24,8 +41,13 @@ const DEFAULT_TIMEOUT_SECS: u64 = 10;
 /// # Ok(())
 /// # }
 /// ```
-fn build_tail(config: &KafkaEnvConfig, max_messages: usize, timeout_secs: u64) -> KafkaTail {
-    KafkaTail::from_beginning(&config.bootstrap_servers, &config.topic)
+fn build_tail(
+    config: &KafkaEnvConfig,
+    topic: &str,
+    max_messages: usize,
+    timeout_secs: u64,
+) -> KafkaTail {
+    KafkaTail::from_beginning(&config.bootstrap_servers, topic)
         .max_messages(max_messages)
         .timeout(Duration::from_secs(timeout_secs))
         .with_client_properties(config.security_properties())
@@ -67,12 +89,11 @@ async fn consume_messages(tail: &KafkaTail) -> Result<usize> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args = ConsumerArgs::parse();
     let config = KafkaEnvConfig::from_env()?;
-    let max_messages = parse_env_or_default("KAFKA_MAX_MESSAGES", DEFAULT_MAX_MESSAGES)?;
-    let timeout_secs = parse_env_or_default("KAFKA_TIMEOUT_SECS", DEFAULT_TIMEOUT_SECS)?;
 
-    let tail = build_tail(&config, max_messages, timeout_secs);
+    let tail = build_tail(&config, &args.topic, args.max_messages, args.timeout_secs);
     let count = consume_messages(&tail).await?;
-    println!("Consumed {count} message(s) from topic={}", config.topic);
+    println!("Consumed {count} message(s) from topic={}", args.topic);
     Ok(())
 }

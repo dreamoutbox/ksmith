@@ -82,6 +82,7 @@ Run backup and restore commands against the configured `rustfs` target (export `
 
 ```bash
 export KSMITH_SASL_PASSWORD=devadminpass
+devksmith topic list
 devksmith backup create
 devksmith backup list
 devksmith backup restore
@@ -102,26 +103,25 @@ Set credentials in your shell:
 
 ```bash
 export BOOTSTRAP_SERVERS=localhost:19092
-export KAFKA_TOPIC=dev-events
 export KAFKA_CA_CERT=./dev/workspace/ksmith-certs/ca.crt
 export KAFKA_SASL_USERNAME=admin
 export KAFKA_SASL_PASSWORD=devadminpass
 ```
 
 ```bash
-KAFKA_MESSAGE="hello over sasl_ssl" \
-  cargo run -p ksmith-dev-examples --example producer
+cargo run -p ksmith-dev-examples --example producer -- --topic="dev-events" "hello over sasl_ssl"
 
-KAFKA_MAX_MESSAGES=1 KAFKA_TIMEOUT_SECS=10 \
-  cargo run -p ksmith-dev-examples --example consumer
+cargo run -p ksmith-dev-examples --example consumer -- --topic="dev-events" --max-messages=1 --timeout-secs=10
 ```
+
+Example CLI arguments (each also supports an env var fallback):
+- `--topic` / `KAFKA_TOPIC` (default `dev-events`)
+- `<message>` positional arg / `KAFKA_MESSAGE` (producer only; default `"hello from ksmith dev producer"`)
+- `--max-messages` / `KAFKA_MAX_MESSAGES` (consumer only; default `1`)
+- `--timeout-secs` / `KAFKA_TIMEOUT_SECS` (consumer only; default `10`)
 
 Supported environment variables:
 - `BOOTSTRAP_SERVERS` (default `localhost:9092`)
-- `KAFKA_TOPIC` (default `dev-events`)
-- `KAFKA_MESSAGE` (producer only; default `"hello from ksmith dev producer"`)
-- `KAFKA_MAX_MESSAGES` (consumer only; default `1`)
-- `KAFKA_TIMEOUT_SECS` (consumer only; default `10`)
 - `KAFKA_CA_CERT` (optional CA PEM file path)
 - `KAFKA_SASL_USERNAME` (optional SCRAM-SHA-512 username)
 - `KAFKA_SASL_PASSWORD` (optional SCRAM-SHA-512 password)
