@@ -121,13 +121,13 @@ ksmith/
 - Done when: `cargo test -p kafka-tail` passes; a tiny example in its own `examples/`
   dir fetches messages from a local broker using each offset mode.
 
-### Phase 6: `ksmith producer` / `ksmith consumer` [STATUS: TODO]
+### Phase 6: `ksmith producer` / `ksmith consumer` [STATUS: DONE]
 - Goal: CLI producer/consumer commands, built on `kafka-tail` + a thin producer wrapper.
 - Tasks:
-  - [ ] `ksmith producer <topic>`: interactive REPL by default; `--message <msg>` or
+  - [x] `ksmith producer <topic>`: interactive REPL by default; `--message <msg>` or
         stdin pipe for one-shot send
-  - [ ] `ksmith consumer <topic> [--group] [--from-beginning|--from-offset N|--resume]`
-  - [ ] Interactive guidance when run with no flags; echo full reusable command after
+  - [x] `ksmith consumer <topic> [--group] [--from-beginning|--from-offset N|--resume]`
+  - [x] Interactive guidance when run with no flags; echo full reusable command after
 - Done when: manual run against dev cluster sends and receives a message round-trip
   with SASL_SSL enabled.
 
