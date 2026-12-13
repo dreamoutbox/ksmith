@@ -5,8 +5,8 @@ use anyhow::bail;
 use clap::{Args, Subcommand, ValueEnum};
 use dialoguer::{Input, Select};
 use ksmith_backup::{
-    BackupDetails, BackupScope, BackupSummary, build_operator, create_backup, get_backup,
-    list_backups,
+    BackupDetails, BackupScope, BackupSummary, RestoreOptions, RestoreReport, build_operator,
+    create_backup, get_backup, list_backups, restore_backup,
 };
 use ksmith_config::ClusterConfig;
 
@@ -49,7 +49,7 @@ pub enum BackupCommand {
     /// Show metadata and size of a backup bundle.
     Get(GetBackupArgs),
     /// Restore topics and messages from a backup bundle.
-    Restore,
+    Restore(RestoreBackupArgs),
 }
 
 /// Arguments for `ksmith backup create`.
@@ -114,6 +114,41 @@ pub struct GetBackupArgs {
     pub config: PathBuf,
 }
 
+/// Arguments for `ksmith backup restore`.
+#[derive(Debug, Args)]
+pub struct RestoreBackupArgs {
+    /// Backup bundle name to restore.
+    pub name: String,
+
+    /// Restore only the specified topic from the bundle.
+    #[arg(long)]
+    pub topic: Option<String>,
+
+    /// Skip topics that already exist on the cluster instead of failing.
+    #[arg(long, default_value_t = false)]
+    pub skip_existing: bool,
+
+    /// Opt in to restoring recorded consumer-group offsets (disabled by default).
+    #[arg(long, default_value_t = false)]
+    pub restore_offsets: bool,
+
+    /// Emit the restore summary as pretty-printed JSON.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
+
+    /// Path to the cluster configuration file.
+    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    pub config: PathBuf,
+}
+
 /// Execute `ksmith backup` by dispatching `create`, `list`, `get`, or `restore`.
 ///
 /// - `args`: parsed CLI arguments for the backup subcommand.
@@ -138,9 +173,7 @@ pub async fn run(args: BackupArgs) -> anyhow::Result<()> {
         BackupCommand::Create(create_args) => run_create(create_args).await,
         BackupCommand::List(list_args) => run_list(list_args).await,
         BackupCommand::Get(get_args) => run_get(get_args).await,
-        BackupCommand::Restore => {
-            bail!("`ksmith backup restore` is not implemented yet (Phase 9)")
-        }
+        BackupCommand::Restore(restore_args) => run_restore(restore_args).await,
     }
 }
 
@@ -214,6 +247,56 @@ async fn run_get(args: GetBackupArgs) -> anyhow::Result<()> {
 
     println!("{}", format_backup_details(&details));
     Ok(())
+}
+
+async fn run_restore(args: RestoreBackupArgs) -> anyhow::Result<()> {
+    let cluster = ClusterConfig::load(&args.config)?;
+    let op = build_operator(&cluster.backup)?;
+    let options = RestoreOptions {
+        backup_name: args.name,
+        topic_filter: args.topic,
+        skip_existing: args.skip_existing,
+        restore_offsets: args.restore_offsets,
+    };
+
+    let report = restore_backup(
+        &cluster,
+        &op,
+        &options,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )
+    .await?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!("{}", format_restore_report(&report));
+    Ok(())
+}
+
+fn format_restore_report(report: &RestoreReport) -> String {
+    let created = if report.topics_created.is_empty() {
+        "(none)".to_string()
+    } else {
+        report.topics_created.join(", ")
+    };
+    let skipped = if report.topics_skipped.is_empty() {
+        "(none)".to_string()
+    } else {
+        report.topics_skipped.join(", ")
+    };
+
+    [
+        format!("Restored backup: {}", report.backup_name),
+        format!("Topics created: {created}"),
+        format!("Topics skipped: {skipped}"),
+        format!("Messages replayed: {}", report.messages_replayed),
+        format!("Offsets restored: {}", report.offsets_restored),
+    ]
+    .join("\n")
 }
 
 fn resolve_scope(
