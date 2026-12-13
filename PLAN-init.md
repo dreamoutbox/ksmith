@@ -131,12 +131,12 @@ ksmith/
 - Done when: manual run against dev cluster sends and receives a message round-trip
   with SASL_SSL enabled.
 
-### Phase 7: `ksmith messages` inspection [STATUS: TODO]
+### Phase 7: `ksmith messages` inspection [STATUS: DONE]
 - Goal: ad-hoc message inspection without committing a consumer group offset.
 - Tasks:
-  - [ ] `ksmith messages <topic> [partition] [--from-offset N] [--limit N]`
-  - [ ] Uses `kafka-tail` in a non-committing read mode
-  - [ ] Pretty-print (key/value/headers/timestamp/offset), with `--json` for scripting
+  - [x] `ksmith messages <topic> [partition] [--from-offset N] [--limit N]`
+  - [x] Uses `kafka-tail` in a non-committing read mode
+  - [x] Pretty-print (key/value/headers/timestamp/offset), with `--json` for scripting
 - Done when: inspecting a topic/partition shows messages without affecting any
   consumer group's committed offset (verified by checking offsets unchanged).
 
