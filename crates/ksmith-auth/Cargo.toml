@@ -1,0 +1,22 @@
+[package]
+name = "ksmith-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+ksmith-config.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rdkafka.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

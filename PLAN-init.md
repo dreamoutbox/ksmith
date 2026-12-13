@@ -35,13 +35,13 @@ ksmith/
       consumer.rs
 ```
 
-### Phase 0: Workspace scaffold [STATUS: TODO]
+### Phase 0: Workspace scaffold [STATUS: DONE]
 - Goal: Cargo workspace builds; crate boundaries exist; CLI prints help.
 - Tasks:
-  - [ ] `cargo new` workspace root + member crates listed above (empty impls)
-  - [ ] `ksmith-cli` wires `clap` with all subcommands as stubs (no logic)
-  - [ ] Shared workspace lints/edition/MSRV pinned in root `Cargo.toml`
-  - [ ] `dev/` directory created with placeholder compose files (not yet functional)
+  - [x] `cargo new` workspace root + member crates listed above (empty impls)
+  - [x] `ksmith-cli` wires `clap` with all subcommands as stubs (no logic)
+  - [x] Shared workspace lints/edition/MSRV pinned in root `Cargo.toml`
+  - [x] `dev/` directory created with placeholder compose files (not yet functional)
 - Done when: `cargo build --workspace` succeeds; `ksmith --help` lists all subcommands.
 
 ### Phase 1: Config — `ksmith.toml` [STATUS: TODO]

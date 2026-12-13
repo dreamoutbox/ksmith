@@ -1,0 +1,28 @@
+[package]
+name = "ksmith-backup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+kafka-tail.workspace = true
+ksmith-admin.workspace = true
+ksmith-auth.workspace = true
+ksmith-config.workspace = true
+opendal.workspace = true
+rdkafka.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
