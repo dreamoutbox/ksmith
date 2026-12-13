@@ -11,5 +11,5 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let parsed = cli::Cli::parse();
-    commands::dispatch(parsed.command).await
+    commands::dispatch(parsed.into_command()).await
 }

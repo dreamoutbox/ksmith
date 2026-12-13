@@ -36,7 +36,7 @@ enum TopologyChoice {
 #[derive(Debug, Args)]
 pub struct InitArgs {
     /// Path to write the cluster configuration file.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// Overwrite an existing configuration file if present.
@@ -50,6 +50,10 @@ pub struct InitArgs {
     /// Comma-separated node list as `<host>` or `<host>:<combined|controller|broker>`.
     #[arg(long)]
     pub nodes: Option<String>,
+
+    /// Comma-separated `<host>:<port>` external client listeners matching broker/combined nodes in order.
+    #[arg(long)]
+    pub external_addrs: Option<String>,
 
     /// Directory where `kafka-stack.yml` and `kafka-entrypoint.sh` are written.
     #[arg(long, default_value = DEFAULT_STACK_DIR)]
@@ -106,6 +110,7 @@ pub struct InitArgs {
 ///     force: false,
 ///     cluster_name: Some("demo".to_string()),
 ///     nodes: None,
+///     external_addrs: None,
 ///     stack_dir: PathBuf::from("./ksmith-stack"),
 ///     advertise_addr: None,
 ///     dry_run: true,
@@ -137,6 +142,7 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
     };
 
     let mut config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
+    apply_external_addrs(&mut config, args.external_addrs.as_deref())?;
     let generated_admin_pw = configure_auth(&mut config, &args)?;
     configure_backup_schedule(&mut config, &args)?;
     eprintln!("Writing cluster config to {}...", args.config.display());
@@ -493,6 +499,63 @@ fn build_cluster_config(
     Ok(config)
 }
 
+fn apply_external_addrs(
+    config: &mut ClusterConfig,
+    external_addrs: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(raw) = external_addrs else {
+        return Ok(());
+    };
+
+    let entries: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+
+    let broker_indices: Vec<usize> = config
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| node.role.is_broker().then_some(idx))
+        .collect();
+
+    if entries.len() != broker_indices.len() {
+        bail!(
+            "--external-addrs expects {} <host>:<port> entries (one per broker/combined node), got {}",
+            broker_indices.len(),
+            entries.len()
+        );
+    }
+
+    for (entry, node_idx) in entries.into_iter().zip(broker_indices) {
+        let (host, port) = parse_external_addr(entry)?;
+        let node = &mut config.nodes[node_idx];
+        node.external_host = Some(host.to_string());
+        node.external_port = Some(port);
+    }
+
+    validate_cluster_config(config)?;
+    Ok(())
+}
+
+fn parse_external_addr(entry: &str) -> anyhow::Result<(&str, u16)> {
+    let Some((host, port_raw)) = entry.rsplit_once(':') else {
+        bail!("external address '{entry}' must be formatted as <host>:<port>");
+    };
+
+    let trimmed_host = host.trim();
+    if trimmed_host.is_empty() {
+        bail!("external address host in '{entry}' must not be empty");
+    }
+
+    let port: u16 = port_raw
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid port in external address '{entry}'"))?;
+    Ok((trimmed_host, port))
+}
+
 fn parse_node_entry(entry: &str) -> anyhow::Result<(&str, Option<NodeRole>)> {
     let Some((host, role_raw)) = entry.rsplit_once(':') else {
         return Ok((entry, None));
@@ -516,9 +579,17 @@ fn format_equivalent_command(args: &InitArgs, config: &ClusterConfig) -> String 
         .collect::<Vec<_>>()
         .join(",");
 
+    let external_addrs_arg = config
+        .broker_nodes()
+        .into_iter()
+        .filter_map(|node| Some(format!("{}:{}", node.external_host.as_deref()?, node.external_port?)))
+        .collect::<Vec<_>>();
+    let external_addrs_flag = (!external_addrs_arg.is_empty()).then(|| external_addrs_arg.join(","));
+
     let mut echo = CommandEcho::new(&["init"])
         .flag("--cluster-name", &config.cluster_name)
         .flag("--nodes", nodes_arg)
+        .optional_flag("--external-addrs", external_addrs_flag.as_deref())
         .path_flag("--config", &args.config)
         .path_flag("--stack-dir", &args.stack_dir)
         .optional_flag("--advertise-addr", args.advertise_addr.as_deref())

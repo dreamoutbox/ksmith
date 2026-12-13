@@ -8,10 +8,10 @@ use ksmith_backup::{
 };
 use ksmith_config::ClusterConfig;
 
+use crate::cli::DEFAULT_CONFIG_PATH;
 use crate::command_echo::CommandEcho;
 use crate::prompt::InteractivePrompter;
 
-const DEFAULT_CONFIG_PATH: &str = "./ksmith.toml";
 const LIST_COLUMN_COUNT: usize = 6;
 const LIST_COLUMN_GAP: &str = "  ";
 const LIST_HEADERS: [&str; LIST_COLUMN_COUNT] = [
@@ -84,7 +84,7 @@ pub struct CreateBackupArgs {
     pub password: Option<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    #[arg(skip = PathBuf::from(DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 
@@ -96,7 +96,7 @@ pub struct ListBackupsArgs {
     pub json: bool,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    #[arg(skip = PathBuf::from(DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 
@@ -111,7 +111,7 @@ pub struct GetBackupArgs {
     pub json: bool,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    #[arg(skip = PathBuf::from(DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 
@@ -146,7 +146,7 @@ pub struct RestoreBackupArgs {
     pub password: Option<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    #[arg(skip = PathBuf::from(DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 

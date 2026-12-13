@@ -188,3 +188,135 @@ fn ksmith_init_backup_schedule_persists_cron_and_rejects_invalid_expression() {
     assert!(stdout.contains("backup create --scope full --non-interactive"));
     assert!(stdout.contains("# ksmith-backup:ksmith-cluster"));
 }
+
+#[test]
+fn ksmith_init_external_addrs_configures_external_listeners_and_bootstrap_servers() {
+    let dir = TempDir::new().expect("temp dir");
+    let config_path = dir.path().join("ksmith.toml");
+    let stack_dir = dir.path().join("stack");
+    let binary = env!("CARGO_BIN_EXE_ksmith");
+
+    let output = Command::new(binary)
+        .args([
+            "init",
+            "--dry-run",
+            "--cluster-name",
+            "dev-cluster",
+            "--nodes",
+            "10.0.0.1,10.0.0.2,10.0.0.3",
+            "--external-addrs",
+            "localhost:19092,localhost:19093,localhost:19094",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
+        .output()
+        .expect("execute ksmith init --external-addrs");
+
+    assert!(
+        output.status.success(),
+        "init --external-addrs failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let loaded = ClusterConfig::load(&config_path).expect("load config");
+    assert_eq!(
+        loaded.bootstrap_servers(),
+        "localhost:19092,localhost:19093,localhost:19094"
+    );
+
+    let compose = std::fs::read_to_string(stack_dir.join("kafka-stack.yml")).expect("read stack");
+    assert!(compose.contains("EXTERNAL://localhost:19092"));
+    assert!(compose.contains("EXTERNAL://localhost:19093"));
+    assert!(compose.contains("EXTERNAL://localhost:19094"));
+}
+
+#[test]
+fn global_config_flag_works_before_between_and_after_subcommands_and_allows_override() {
+    use clap::Parser;
+    use ksmith_cli::cli::{Cli, RootCommand};
+    use ksmith_cli::commands::backup::BackupCommand;
+
+    let before = Cli::try_parse_from([
+        "ksmith",
+        "--config",
+        "./dev/workspace/ksmith.toml",
+        "backup",
+        "list",
+    ])
+    .expect("parse --config before subcommand");
+    let RootCommand::Backup(backup_before) = before.into_command() else {
+        panic!("expected backup command");
+    };
+    let BackupCommand::List(list_before) = backup_before.command else {
+        panic!("expected backup list");
+    };
+    assert_eq!(
+        list_before.config.to_string_lossy(),
+        "./dev/workspace/ksmith.toml"
+    );
+
+    let between = Cli::try_parse_from([
+        "ksmith",
+        "backup",
+        "--config",
+        "./mid.toml",
+        "list",
+    ])
+    .expect("parse --config between subcommands");
+    let RootCommand::Backup(backup_between) = between.into_command() else {
+        panic!("expected backup command");
+    };
+    let BackupCommand::List(list_between) = backup_between.command else {
+        panic!("expected backup list");
+    };
+    assert_eq!(list_between.config.to_string_lossy(), "./mid.toml");
+
+    let after = Cli::try_parse_from(["ksmith", "backup", "list", "--config", "./after.toml"])
+        .expect("parse --config after subcommand");
+    let RootCommand::Backup(backup_after) = after.into_command() else {
+        panic!("expected backup command");
+    };
+    let BackupCommand::List(list_after) = backup_after.command else {
+        panic!("expected backup list");
+    };
+    assert_eq!(list_after.config.to_string_lossy(), "./after.toml");
+
+    let overridden = Cli::try_parse_from([
+        "ksmith",
+        "--config",
+        "./alias.toml",
+        "backup",
+        "list",
+        "--config",
+        "./override.toml",
+    ])
+    .expect("parse overridden --config");
+    let RootCommand::Backup(backup_overridden) = overridden.into_command() else {
+        panic!("expected backup command");
+    };
+    let BackupCommand::List(list_overridden) = backup_overridden.command else {
+        panic!("expected backup list");
+    };
+    assert_eq!(list_overridden.config.to_string_lossy(), "./override.toml");
+
+    let dir = TempDir::new().expect("temp dir");
+    let config_path = dir.path().join("before.toml");
+    let stack_dir = dir.path().join("stack");
+    let binary = env!("CARGO_BIN_EXE_ksmith");
+
+    let output = Command::new(binary)
+        .arg("--config")
+        .arg(&config_path)
+        .args(["init", "--dry-run", "--stack-dir"])
+        .arg(&stack_dir)
+        .output()
+        .expect("execute ksmith --config <path> init --dry-run");
+    assert!(
+        output.status.success(),
+        "ksmith --config before init failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(config_path.exists(), "config written to global --config path");
+}

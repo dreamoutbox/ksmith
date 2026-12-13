@@ -55,7 +55,7 @@ pub struct NodeAddArgs {
     pub role: Option<NodeRoleArg>,
 
     /// Path to `ksmith.toml`.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// Directory containing generated Docker Swarm stack files.
@@ -78,7 +78,7 @@ pub struct NodeRemoveArgs {
     pub force: bool,
 
     /// Path to `ksmith.toml`.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// Directory containing generated Docker Swarm stack files.

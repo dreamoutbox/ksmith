@@ -86,6 +86,12 @@ fn collect_broker_sans(config: &ClusterConfig) -> Vec<String> {
         if !host.is_empty() {
             sans.insert(host.to_string());
         }
+        if let Some(ext_host) = &node.external_host {
+            let trimmed = ext_host.trim();
+            if !trimmed.is_empty() {
+                sans.insert(trimmed.to_string());
+            }
+        }
         sans.insert(format!("kafka-{}", node.id));
         sans.insert(format!("broker-{}", node.id));
     }

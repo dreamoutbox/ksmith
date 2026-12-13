@@ -50,7 +50,7 @@ pub struct CreateTopicArgs {
     pub config_entries: Vec<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
@@ -73,7 +73,7 @@ pub struct GetTopicArgs {
     pub json: bool,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
@@ -92,7 +92,7 @@ pub struct DeleteTopicArgs {
     pub name: Option<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 
     /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).

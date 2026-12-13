@@ -31,6 +31,7 @@ fn validate_nodes(nodes: &[NodeConfig]) -> Result<(), ConfigError> {
 
     let mut seen_ids = HashSet::with_capacity(nodes.len());
     let mut seen_hosts = HashSet::with_capacity(nodes.len());
+    let mut seen_external_endpoints = HashSet::new();
 
     for node in nodes {
         if !seen_ids.insert(node.id) {
@@ -53,9 +54,52 @@ fn validate_nodes(nodes: &[NodeConfig]) -> Result<(), ConfigError> {
                 "duplicate node host '{host}'"
             )));
         }
+
+        validate_node_external_endpoint(node, &mut seen_external_endpoints)?;
     }
 
     Ok(())
+}
+
+fn validate_node_external_endpoint(
+    node: &NodeConfig,
+    seen_external_endpoints: &mut HashSet<String>,
+) -> Result<(), ConfigError> {
+    match (&node.external_host, node.external_port) {
+        (None, None) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => Err(ConfigError::Validation(format!(
+            "node {} must set both external_host and external_port together",
+            node.id
+        ))),
+        (Some(ext_host), Some(ext_port)) => {
+            let trimmed = ext_host.trim();
+            if trimmed.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "node {} external_host must not be empty",
+                    node.id
+                )));
+            }
+            if ext_port == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "node {} external_port must be > 0",
+                    node.id
+                )));
+            }
+            if ext_port == node.broker_port || ext_port == node.controller_port {
+                return Err(ConfigError::Validation(format!(
+                    "node {} external_port ({ext_port}) must differ from broker_port ({}) and controller_port ({})",
+                    node.id, node.broker_port, node.controller_port
+                )));
+            }
+            let endpoint = format!("{trimmed}:{ext_port}");
+            if !seen_external_endpoints.insert(endpoint.clone()) {
+                return Err(ConfigError::Validation(format!(
+                    "duplicate external endpoint '{endpoint}'"
+                )));
+            }
+            Ok(())
+        }
+    }
 }
 
 fn validate_topology(nodes: &[NodeConfig]) -> Result<usize, ConfigError> {

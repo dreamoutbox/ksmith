@@ -11,10 +11,10 @@ use ksmith_auth::build_tail_properties;
 use ksmith_config::ClusterConfig;
 use serde::Serialize;
 
+use crate::cli::DEFAULT_CONFIG_PATH;
 use crate::command_echo::CommandEcho;
 use crate::prompt::InteractivePrompter;
 
-const DEFAULT_CONFIG_PATH: &str = "./ksmith.toml";
 const DEFAULT_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_PARTITION: i32 = 0;
 const DEFAULT_OFFSET: i64 = 0;
@@ -74,7 +74,7 @@ pub struct MessagesArgs {
     pub password: Option<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = DEFAULT_CONFIG_PATH)]
+    #[arg(skip = PathBuf::from(DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 

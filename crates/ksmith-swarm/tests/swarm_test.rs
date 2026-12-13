@@ -715,3 +715,50 @@ async fn health_check_brokers_reports_controller_and_broker_progress_across_atte
         ]
     );
 }
+
+#[test]
+fn multi_node_external_listener_exposes_external_ports_and_sasl_jaas() {
+    let mut config = ClusterConfig::default_multi_node(
+        "dind",
+        &["10.0.0.1".into(), "10.0.0.2".into(), "10.0.0.3".into()],
+    )
+    .expect("valid 3-node config");
+    config.auth.enabled = true;
+    for (idx, node) in config.nodes.iter_mut().enumerate() {
+        node.external_host = Some("localhost".to_string());
+        node.external_port = Some(19092 + idx as u16);
+    }
+
+    let stack = generate_stack(&config).expect("generate stack with external listeners");
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(&stack.compose_yaml).expect("valid compose yaml");
+
+    let broker_1 = &yaml["services"]["broker-1"];
+    let env_1 = &broker_1["environment"];
+    assert_eq!(
+        env_1["KAFKA_LISTENERS"].as_str(),
+        Some("SASL_SSL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092")
+    );
+    assert_eq!(
+        env_1["KAFKA_ADVERTISED_LISTENERS"].as_str(),
+        Some("SASL_SSL://10.0.0.1:9092,EXTERNAL://localhost:19092")
+    );
+    assert_eq!(
+        env_1["KAFKA_LISTENER_SECURITY_PROTOCOL_MAP"].as_str(),
+        Some("CONTROLLER:PLAINTEXT,SASL_SSL:SASL_SSL,EXTERNAL:SASL_SSL")
+    );
+    assert_eq!(
+        env_1["KSMITH_EXTERNAL_LISTENER_ENABLED"].as_str(),
+        Some("true")
+    );
+
+    let ports_1 = broker_1["ports"]
+        .as_sequence()
+        .expect("broker-1 ports sequence");
+    assert!(ports_1.iter().any(|p| p["published"].as_u64() == Some(19092)));
+    assert!(
+        stack
+            .entrypoint_script
+            .contains("listener.name.external.scram-sha-512.sasl.jaas.config=${JAAS_LINE}")
+    );
+}

@@ -556,25 +556,7 @@ fn build_single_node_service(
         &format!("{}:{}", node.host, node.controller_port),
         FormatMode::Standalone,
     );
-    let client_listener = client_listener_name(config);
-    env.insert(
-        "KAFKA_LISTENERS".to_string(),
-        format!(
-            "{client_listener}://0.0.0.0:{},CONTROLLER://0.0.0.0:{}",
-            node.broker_port, node.controller_port
-        ),
-    );
-    env.insert(
-        "KAFKA_ADVERTISED_LISTENERS".to_string(),
-        format!(
-            "{client_listener}://{}:{},CONTROLLER://{}:{}",
-            node.host, node.broker_port, node.host, node.controller_port
-        ),
-    );
-    env.insert(
-        "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
-        format!("CONTROLLER:PLAINTEXT,{client_listener}:{client_listener}"),
-    );
+    let ports = insert_broker_listeners(&mut env, config, node, true);
     insert_broker_defaults(&mut env, config);
     insert_auth_env(&mut env, config, true);
 
@@ -582,10 +564,7 @@ fn build_single_node_service(
         config,
         &node.host,
         env,
-        vec![
-            host_port(node.broker_port),
-            host_port(node.controller_port),
-        ],
+        ports,
         volume_name,
         config.auth.enabled,
         None,
@@ -651,19 +630,7 @@ fn build_broker_service(
         bootstrap_servers,
         FormatMode::NoInitialControllers,
     );
-    let client_listener = client_listener_name(config);
-    env.insert(
-        "KAFKA_LISTENERS".to_string(),
-        format!("{client_listener}://0.0.0.0:{}", node.broker_port),
-    );
-    env.insert(
-        "KAFKA_ADVERTISED_LISTENERS".to_string(),
-        format!("{client_listener}://{}:{}", node.host, node.broker_port),
-    );
-    env.insert(
-        "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
-        format!("CONTROLLER:PLAINTEXT,{client_listener}:{client_listener}"),
-    );
+    let ports = insert_broker_listeners(&mut env, config, node, false);
     insert_broker_defaults(&mut env, config);
     insert_auth_env(&mut env, config, true);
 
@@ -671,12 +638,61 @@ fn build_broker_service(
         config,
         &node.host,
         env,
-        vec![host_port(node.broker_port)],
+        ports,
         volume_name,
         config.auth.enabled,
         Some(&node.host),
         broker_healthcheck(node.broker_port, config.auth.enabled),
     )
+}
+
+fn insert_broker_listeners(
+    env: &mut BTreeMap<String, String>,
+    config: &ClusterConfig,
+    node: &NodeConfig,
+    include_controller: bool,
+) -> Vec<ComposePort> {
+    let client_listener = client_listener_name(config);
+    let mut listeners = vec![format!("{client_listener}://0.0.0.0:{}", node.broker_port)];
+    let mut advertised = vec![format!(
+        "{client_listener}://{}:{}",
+        node.host, node.broker_port
+    )];
+    let mut protocol_map = vec![
+        "CONTROLLER:PLAINTEXT".to_string(),
+        format!("{client_listener}:{client_listener}"),
+    ];
+    let mut ports = vec![host_port(node.broker_port)];
+
+    if let (Some(ext_host), Some(ext_port)) = (&node.external_host, node.external_port) {
+        listeners.push(format!("EXTERNAL://0.0.0.0:{ext_port}"));
+        advertised.push(format!("EXTERNAL://{ext_host}:{ext_port}"));
+        protocol_map.push(format!("EXTERNAL:{client_listener}"));
+        ports.push(host_port(ext_port));
+        if config.auth.enabled {
+            env.insert(
+                "KSMITH_EXTERNAL_LISTENER_ENABLED".to_string(),
+                "true".to_string(),
+            );
+        }
+    }
+
+    if include_controller {
+        listeners.push(format!("CONTROLLER://0.0.0.0:{}", node.controller_port));
+        advertised.push(format!("CONTROLLER://{}:{}", node.host, node.controller_port));
+        ports.push(host_port(node.controller_port));
+    }
+
+    env.insert("KAFKA_LISTENERS".to_string(), listeners.join(","));
+    env.insert(
+        "KAFKA_ADVERTISED_LISTENERS".to_string(),
+        advertised.join(","),
+    );
+    env.insert(
+        "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
+        protocol_map.join(","),
+    );
+    ports
 }
 
 fn base_environment(
@@ -927,6 +943,11 @@ ssl.truststore.location=${KAFKA_SSL_TRUSTSTORE_LOCATION}
 ssl.client.auth=${KAFKA_SSL_CLIENT_AUTH:-none}
 listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config=${JAAS_LINE}
 EOF
+    if [ "${KSMITH_EXTERNAL_LISTENER_ENABLED:-false}" = "true" ]; then
+      cat <<EOF >> "$CONF_FILE"
+listener.name.external.scram-sha-512.sasl.jaas.config=${JAAS_LINE}
+EOF
+    fi
     cat <<EOF > "/tmp/client.properties"
 security.protocol=SASL_SSL
 sasl.mechanism=SCRAM-SHA-512

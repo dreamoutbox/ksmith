@@ -7,6 +7,14 @@ Local development stack for exercising `ksmith` without external VPS instances:
 
 All commands below assume you run them from the repository root (`./`).
 
+## Dev CLI Alias
+
+Define a shell alias so you do not have to repeat `DOCKER_HOST` and `--config` on every command (`--config` is a global flag accepted before or after any subcommand):
+
+```bash
+alias devksmith="DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli -- --config ./dev/workspace/ksmith.toml"
+```
+
 ## 1. Start DIND Swarm + rustfs
 
 ```bash
@@ -36,17 +44,18 @@ To reset the Docker Swarm and clear all DIND volume data and generated files in 
 Write `ksmith.toml`, stack files, and certs into `dev/workspace/` (mounted at `/workspace` on all 3 Swarm nodes so you can inspect them directly in your IDE):
 
 ```bash
-DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli -- init \
-  --config ./dev/workspace/ksmith.toml \
+devksmith init \
   --stack-dir ./dev/workspace/ksmith-stack \
   --cert-dir ./dev/workspace/ksmith-certs \
   --cluster-name dev-cluster \
   --nodes 10.0.0.1,10.0.0.2,10.0.0.3 \
+  --external-addrs localhost:19092,localhost:19093,localhost:19094 \
   --advertise-addr 10.0.0.1 \
-  --enable-auth
+  --enable-auth \
+  --admin-password devadminpass
 ```
 
-Omitting `:role` defaults each node to `combined` (controller + broker), giving the 3-controller KRaft quorum required for multi-node clusters. If you want to inspect the generated `ksmith.toml` and stack files without deploying, pass `--dry-run`.
+Omitting `:role` defaults each node to `combined` (controller + broker), giving the 3-controller KRaft quorum required for multi-node clusters. `--external-addrs` adds a host-reachable `EXTERNAL` listener (`localhost:19092..19094`) so host-side Kafka clients can connect through the published DIND ports while brokers replicate internally over `10.0.0.1..3:9092`. If you want to inspect the generated `ksmith.toml` and stack files without deploying, pass `--dry-run`.
 
 ## 3. Configure rustfs (S3-Compatible Object Storage)
 
@@ -54,8 +63,8 @@ Omitting `:role` defaults each node to `combined` (controller + broker), giving 
 
 - S3 API endpoint: `http://localhost:9000`
 - Web console: `http://localhost:9001`
-- Access key: `rustfs`
-- Secret key: `rustfs`
+- Access key: `rustfsrustfs`
+- Secret key: `rustfsrustfs`
 
 Create a bucket (for example `kafka-backups`) in the console or via an S3 client, then configure `[backup]` in `./dev/workspace/ksmith.toml` to point at `rustfs`:
 
@@ -69,12 +78,13 @@ s3_access_key = "rustfsrustfs"
 s3_secret_key = "rustfsrustfs"
 ```
 
-Run backup and restore commands against the configured `rustfs` target:
+Run backup and restore commands against the configured `rustfs` target (export `KSMITH_SASL_PASSWORD` from step 2 when `--enable-auth` was used):
 
 ```bash
-cargo run -p ksmith-cli -- backup create
-cargo run -p ksmith-cli -- backup list
-cargo run -p ksmith-cli -- backup restore
+export KSMITH_SASL_PASSWORD=devadminpass
+devksmith backup create
+devksmith backup list
+devksmith backup restore
 ```
 
 ## 4. Run Example Producer and Consumer
@@ -82,19 +92,23 @@ cargo run -p ksmith-cli -- backup restore
 Plaintext defaults (`BOOTSTRAP_SERVERS=localhost:9092`, `KAFKA_TOPIC=dev-events`):
 
 ```bash
-cargo run -p ksmith-dev-examples --example producer
-cargo run -p ksmith-dev-examples --example consumer
+BOOTSTRAP_SERVERS=localhost:19092 cargo run -p ksmith-dev-examples --example producer
+BOOTSTRAP_SERVERS=localhost:19092 cargo run -p ksmith-dev-examples --example consumer
 ```
 
 With SASL_SSL (`SCRAM-SHA-512`):
 
+Set credentials in your shell:
+
 ```bash
-export BOOTSTRAP_SERVERS=localhost:9092
+export BOOTSTRAP_SERVERS=localhost:19092
 export KAFKA_TOPIC=dev-events
 export KAFKA_CA_CERT=./dev/workspace/ksmith-certs/ca.crt
 export KAFKA_SASL_USERNAME=admin
-export KAFKA_SASL_PASSWORD=your-password
+export KAFKA_SASL_PASSWORD=devadminpass
+```
 
+```bash
 KAFKA_MESSAGE="hello over sasl_ssl" \
   cargo run -p ksmith-dev-examples --example producer
 

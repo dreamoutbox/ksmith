@@ -40,6 +40,12 @@ pub struct NodeConfig {
     /// TCP port exposed for KRaft controller quorum traffic.
     #[serde(default = "default_controller_port")]
     pub controller_port: u16,
+    /// Optional external hostname or IP advertised to clients outside the cluster network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_host: Option<String>,
+    /// Optional external TCP port exposed for client traffic when `external_host` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_port: Option<u16>,
 }
 
 impl NodeConfig {
@@ -64,7 +70,30 @@ impl NodeConfig {
             role,
             broker_port: DEFAULT_BROKER_PORT,
             controller_port: DEFAULT_CONTROLLER_PORT,
+            external_host: None,
+            external_port: None,
         }
+    }
+
+    /// Returns the client-facing `host:port` endpoint for this node.
+    ///
+    /// Uses `external_host:external_port` when configured, falling back to `host:broker_port`.
+    ///
+    /// # Example
+    /// ```
+    /// use ksmith_config::{NodeConfig, NodeRole};
+    ///
+    /// let mut node = NodeConfig::new(1, "10.0.0.1", NodeRole::Combined);
+    /// assert_eq!(node.client_endpoint(), "10.0.0.1:9092");
+    /// node.external_host = Some("localhost".to_string());
+    /// node.external_port = Some(19092);
+    /// assert_eq!(node.client_endpoint(), "localhost:19092");
+    /// ```
+    pub fn client_endpoint(&self) -> String {
+        if let (Some(ext_host), Some(ext_port)) = (&self.external_host, self.external_port) {
+            return format!("{ext_host}:{ext_port}");
+        }
+        format!("{}:{}", self.host, self.broker_port)
     }
 }
 

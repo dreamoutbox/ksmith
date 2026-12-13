@@ -10,6 +10,7 @@ services:
     ports:
       - "2375:2375"
       - "9092:9092"
+      - "19092:19092"
     volumes:
       - swarm_manager_data:/var/lib/docker
       - ./workspace:/workspace
@@ -23,6 +24,8 @@ services:
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
+    ports:
+      - "19093:19093"
     volumes:
       - swarm_worker_1_data:/var/lib/docker
       - ./workspace:/workspace
@@ -36,6 +39,8 @@ services:
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
+    ports:
+      - "19094:19094"
     volumes:
       - swarm_worker_2_data:/var/lib/docker
       - ./workspace:/workspace

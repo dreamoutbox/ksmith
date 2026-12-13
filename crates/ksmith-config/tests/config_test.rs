@@ -227,3 +227,44 @@ fn default_multi_node_rejects_two_hosts() {
         .expect_err("two hosts cannot form a valid quorum");
     assert!(matches!(err, ConfigError::Validation(_)));
 }
+
+#[test]
+fn external_listener_uses_external_bootstrap_and_validates_invariants() {
+    let hosts = vec![
+        "10.0.0.1".to_string(),
+        "10.0.0.2".to_string(),
+        "10.0.0.3".to_string(),
+    ];
+    let mut cfg = ClusterConfig::default_multi_node("dind", &hosts).expect("valid 3-node");
+    for (idx, node) in cfg.nodes.iter_mut().enumerate() {
+        node.external_host = Some("localhost".to_string());
+        node.external_port = Some(19092 + idx as u16);
+    }
+
+    assert!(validate_cluster_config(&cfg).is_ok());
+    assert_eq!(
+        cfg.bootstrap_servers(),
+        "localhost:19092,localhost:19093,localhost:19094"
+    );
+
+    let mut missing_port = cfg.clone();
+    missing_port.nodes[0].external_port = None;
+    assert!(matches!(
+        validate_cluster_config(&missing_port),
+        Err(ConfigError::Validation(_))
+    ));
+
+    let mut port_clash = cfg.clone();
+    port_clash.nodes[0].external_port = Some(9092);
+    assert!(matches!(
+        validate_cluster_config(&port_clash),
+        Err(ConfigError::Validation(_))
+    ));
+
+    let mut dup_external = cfg;
+    dup_external.nodes[1].external_port = Some(19092);
+    assert!(matches!(
+        validate_cluster_config(&dup_external),
+        Err(ConfigError::Validation(_))
+    ));
+}

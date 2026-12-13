@@ -227,7 +227,10 @@ impl ClusterConfig {
         self.save(path)
     }
 
-    /// Returns comma-separated `host:broker_port` addresses for all broker and combined nodes.
+    /// Returns comma-separated client `host:port` addresses for all broker and combined nodes.
+    ///
+    /// Uses `external_host:external_port` on nodes where an external listener is configured,
+    /// otherwise `host:broker_port`.
     ///
     /// # Example
     /// ```
@@ -239,7 +242,7 @@ impl ClusterConfig {
     pub fn bootstrap_servers(&self) -> String {
         self.broker_nodes()
             .into_iter()
-            .map(|node| format!("{}:{}", node.host, node.broker_port))
+            .map(NodeConfig::client_endpoint)
             .collect::<Vec<_>>()
             .join(",")
     }

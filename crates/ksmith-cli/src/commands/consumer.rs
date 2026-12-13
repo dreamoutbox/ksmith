@@ -86,7 +86,7 @@ pub struct ConsumerArgs {
     pub password: Option<String>,
 
     /// Path to the cluster configuration file.
-    #[arg(long, default_value = "./ksmith.toml")]
+    #[arg(skip = PathBuf::from(crate::cli::DEFAULT_CONFIG_PATH))]
     pub config: PathBuf,
 }
 
