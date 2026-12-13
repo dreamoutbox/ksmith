@@ -92,7 +92,7 @@ ksmith/
   cluster) creates, describes, and deletes a topic; partition inspection shows correct
   leader/replica info.
 
-### Phase 4: Client auth — SASL_SSL (SCRAM-SHA-512) [STATUS: TODO]
+### Phase 4: Client auth — SASL_SSL (SCRAM-SHA-512) [STATUS: DONE]
 - Goal: cluster enforces user/password + SSL for producer/consumer clients.
 - Note: correction from earlier feedback — librdkafka itself is mature and well-tested
   for SASL_SSL (PLAIN, SCRAM-256/512, GSSAPI, OAUTHBEARER); it was the *pure-Rust*
@@ -101,11 +101,11 @@ ksmith/
   you wanted), and salted/challenge-response (actual password never crosses the wire,
   unlike PLAIN) — mature support on both librdkafka and Kafka's own AdminClient APIs.
 - Tasks:
-  - [ ] `ksmith-auth`: generate/manage CA + broker certs for SSL
-  - [ ] SASL/SCRAM-SHA-512 user provisioning via AdminClient (`kafka-configs
+  - [x] `ksmith-auth`: generate/manage CA + broker certs for SSL
+  - [x] SASL/SCRAM-SHA-512 user provisioning via AdminClient (`kafka-configs
         --alter --add-config 'SCRAM-SHA-512=[...]'` equivalent via rdkafka AdminClient)
-  - [ ] Extend `ksmith.toml` with auth section; `ksmith init` wires brokers for SASL_SSL
-  - [ ] CLI command (or `init` flag) to add/rotate a client user+password
+  - [x] Extend `ksmith.toml` with auth section; `ksmith init` wires brokers for SASL_SSL
+  - [x] CLI command (or `init` flag) to add/rotate a client user+password
 - Done when: a client configured with the generated cert + SCRAM credentials can
   connect; an unauthenticated/wrong-password client is rejected.
 

@@ -502,3 +502,56 @@ async fn health_check_brokers_checks_ready_replicas() {
         }
     ));
 }
+
+#[test]
+fn sasl_ssl_stack_configures_pem_certs_scram_and_mounts() {
+    let mut config = ClusterConfig::default_single_node("secure-cluster");
+    config.auth.enabled = true;
+    config.auth.admin_user = "kadmin".to_string();
+    config.auth.cert_dir = "./certs".into();
+
+    let generated = generate_stack(&config).expect("generate sasl_ssl stack");
+    let yaml: Value = serde_yaml::from_str(&generated.compose_yaml).expect("valid yaml");
+    let svc = &yaml["services"]["kafka-1"];
+    let env = &svc["environment"];
+
+    assert_eq!(
+        env["KAFKA_LISTENERS"].as_str(),
+        Some("SASL_SSL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093")
+    );
+    assert_eq!(
+        env["KAFKA_LISTENER_SECURITY_PROTOCOL_MAP"].as_str(),
+        Some("CONTROLLER:PLAINTEXT,SASL_SSL:SASL_SSL")
+    );
+    assert_eq!(
+        env["KAFKA_INTER_BROKER_LISTENER_NAME"].as_str(),
+        Some("SASL_SSL")
+    );
+    assert_eq!(
+        env["KAFKA_SASL_ENABLED_MECHANISMS"].as_str(),
+        Some("SCRAM-SHA-512")
+    );
+    assert_eq!(
+        env["KAFKA_SSL_KEYSTORE_LOCATION"].as_str(),
+        Some("/etc/kafka/certs/broker.pem")
+    );
+    assert_eq!(env["KSMITH_ADMIN_USER"].as_str(), Some("kadmin"));
+    assert_eq!(
+        env["KSMITH_ADMIN_PASSWORD"].as_str(),
+        Some("${KSMITH_SASL_PASSWORD:-}")
+    );
+
+    let volumes = svc["volumes"].as_sequence().expect("volumes");
+    assert!(
+        volumes
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|v| v == "./certs:/etc/kafka/certs:ro")
+    );
+    assert!(generated.entrypoint_script.contains("--add-scram"));
+    assert!(
+        generated
+            .entrypoint_script
+            .contains("listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config")
+    );
+}

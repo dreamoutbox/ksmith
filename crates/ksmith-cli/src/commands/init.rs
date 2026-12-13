@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::Args;
 use dialoguer::{Input, Select};
+use ksmith_auth::{generate_cluster_certs, generate_password, SASL_PASSWORD_ENV};
 use ksmith_config::{
     ClusterConfig, NodeConfig, NodeRole, TopicDefaults, generate_cluster_id,
     validate_cluster_config,
@@ -59,6 +60,22 @@ pub struct InitArgs {
     /// Write config and stack files, skipping Swarm deployment (alias for offline generation).
     #[arg(long, default_value_t = false)]
     pub no_deploy: bool,
+
+    /// Enable SASL_SSL (SCRAM-SHA-512) client authentication and generate TLS certificates.
+    #[arg(long, default_value_t = false)]
+    pub enable_auth: bool,
+
+    /// Directory where generated CA and broker TLS certificates are stored.
+    #[arg(long)]
+    pub cert_dir: Option<PathBuf>,
+
+    /// Administrator SASL username provisioned when `--enable-auth` is set.
+    #[arg(long)]
+    pub admin_user: Option<String>,
+
+    /// Administrator SASL password (generated automatically if omitted).
+    #[arg(long)]
+    pub admin_password: Option<String>,
 }
 
 /// Execute `ksmith init` to write `ksmith.toml`, generate stack files, and optionally deploy.
@@ -83,6 +100,10 @@ pub struct InitArgs {
 ///     advertise_addr: None,
 ///     dry_run: true,
 ///     no_deploy: false,
+///     enable_auth: false,
+///     cert_dir: None,
+///     admin_user: None,
+///     admin_password: None,
 /// }).await?;
 /// # Ok(())
 /// # }
@@ -104,7 +125,8 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
         )
     };
 
-    let config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
+    let mut config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
+    let generated_admin_pw = configure_auth(&mut config, &args)?;
     config.save_if_absent(&args.config, args.force)?;
 
     let generated = generate_stack(&config)?;
@@ -116,12 +138,57 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
 
     println!("Initialized cluster config at {}", args.config.display());
     println!("Generated stack files in {}", args.stack_dir.display());
+    if config.auth.enabled {
+        println!("Generated TLS certs in {}", config.auth.cert_dir.display());
+        if let Some(pw) = generated_admin_pw {
+            println!(
+                "Provisioned SASL admin user '{}' (password: {pw} — export {SASL_PASSWORD_ENV} before deploying/connecting)",
+                config.auth.admin_user
+            );
+        }
+    }
     println!(
         "Equivalent command: {}",
         format_equivalent_command(&args, &config)
     );
 
     Ok(())
+}
+
+fn configure_auth(config: &mut ClusterConfig, args: &InitArgs) -> anyhow::Result<Option<String>> {
+    if !args.enable_auth {
+        return Ok(None);
+    }
+
+    config.auth.enabled = true;
+    if let Some(cert_dir) = &args.cert_dir {
+        config.auth.cert_dir = cert_dir.clone();
+    }
+    if let Some(admin_user) = &args.admin_user {
+        if admin_user.trim().is_empty() {
+            bail!("--admin-user must not be empty");
+        }
+        config.auth.admin_user = admin_user.clone();
+    }
+
+    let bundle = generate_cluster_certs(config)?;
+    bundle.write_to_dir(&config.auth.cert_dir)?;
+
+    if let Some(pw) = &args.admin_password {
+        if pw.is_empty() {
+            bail!("--admin-password must not be empty");
+        }
+        return Ok(None);
+    }
+
+    if std::env::var(SASL_PASSWORD_ENV)
+        .map(|val| !val.is_empty())
+        .unwrap_or(false)
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(generate_password(24)))
 }
 
 async fn deploy_cluster(config: &ClusterConfig, args: &InitArgs) -> anyhow::Result<()> {
@@ -292,6 +359,11 @@ fn format_equivalent_command(args: &InitArgs, config: &ClusterConfig) -> String 
     }
     if args.no_deploy {
         parts.push("--no-deploy".to_string());
+    }
+    if config.auth.enabled {
+        parts.push("--enable-auth".to_string());
+        parts.push(format!("--cert-dir {}", config.auth.cert_dir.display()));
+        parts.push(format!("--admin-user {}", config.auth.admin_user));
     }
 
     parts.join(" ")

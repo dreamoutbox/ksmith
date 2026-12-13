@@ -79,3 +79,48 @@ fn ksmith_init_writes_config_and_errors_cleanly_on_second_run_without_force() {
     let reloaded = ClusterConfig::load(&config_path).expect("overwritten config should load");
     assert_eq!(reloaded.cluster_name, "ksmith-cluster");
 }
+
+#[test]
+fn ksmith_init_enable_auth_generates_certs_and_sasl_ssl_stack_without_storing_password() {
+    let dir = TempDir::new().expect("temp dir");
+    let config_path = dir.path().join("ksmith.toml");
+    let stack_dir = dir.path().join("stack");
+    let cert_dir = dir.path().join("certs");
+    let binary = env!("CARGO_BIN_EXE_ksmith");
+
+    let output = Command::new(binary)
+        .args([
+            "init",
+            "--dry-run",
+            "--enable-auth",
+            "--admin-user",
+            "kadmin",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
+        .arg("--cert-dir")
+        .arg(&cert_dir)
+        .output()
+        .expect("failed to execute ksmith init --enable-auth");
+
+    assert!(
+        output.status.success(),
+        "init --enable-auth failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert!(cert_dir.join("ca.crt").exists());
+    assert!(cert_dir.join("broker.pem").exists());
+
+    let loaded = ClusterConfig::load(&config_path).expect("load auth config");
+    assert!(loaded.auth.enabled);
+    assert_eq!(loaded.auth.admin_user, "kadmin");
+
+    let raw_toml = std::fs::read_to_string(&config_path).expect("read toml");
+    assert!(!raw_toml.contains("password"), "ksmith.toml must not store passwords");
+
+    let compose = std::fs::read_to_string(stack_dir.join("kafka-stack.yml")).expect("read stack");
+    assert!(compose.contains("SASL_SSL://0.0.0.0:9092"));
+}
