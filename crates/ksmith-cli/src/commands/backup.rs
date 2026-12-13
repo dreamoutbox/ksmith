@@ -253,9 +253,20 @@ async fn run_get(args: GetBackupArgs) -> anyhow::Result<()> {
 
 async fn run_restore(args: RestoreBackupArgs) -> anyhow::Result<()> {
     let prompter = InteractivePrompter::from_stdio();
-    let name = prompter.require_text(args.name.as_deref(), "backup name")?;
+    let prechecked_name = if args.name.is_some() || !prompter.is_interactive() {
+        Some(prompter.require_text(args.name.as_deref(), "backup name")?)
+    } else {
+        None
+    };
     let cluster = ClusterConfig::load(&args.config)?;
     let op = build_operator(&cluster.backup)?;
+    let name = match prechecked_name {
+        Some(name) => name,
+        None => {
+            let summaries = list_backups(&op).await?;
+            prompt_restore_backup_name(&summaries, &prompter)?
+        }
+    };
     let options = RestoreOptions {
         backup_name: name.clone(),
         topic_filter: args.topic.clone(),
@@ -329,6 +340,57 @@ fn resolve_scope(
             prompt_scope_interactive(prompter)
         }
     }
+}
+
+const CUSTOM_BACKUP_OPTION: &str = "Enter custom backup name...";
+
+/// Formats newest-first backup summaries for interactive selection, appending a custom-name entry.
+///
+/// - `summaries`: backup summaries ordered newest first.
+///
+/// # Example
+/// ```
+/// use chrono::{TimeZone, Utc};
+/// use ksmith_backup::{BackupScope, BackupSummary};
+/// use ksmith_cli::commands::backup::format_backup_selection_items;
+///
+/// let items = format_backup_selection_items(&[BackupSummary {
+///     name: "20261213T040402Z-full".to_string(),
+///     created_at: Utc.with_ymd_and_hms(2026, 12, 13, 4, 4, 2).unwrap(),
+///     scope: BackupScope::Full,
+///     topic_count: 1,
+///     total_messages: 5,
+///     total_bytes: 128,
+/// }]);
+/// assert_eq!(items.len(), 2);
+/// assert!(items[0].starts_with("20261213T040402Z-full  2026-12-13T04:04:02"));
+/// ```
+pub fn format_backup_selection_items(summaries: &[BackupSummary]) -> Vec<String> {
+    let mut items: Vec<String> = summaries
+        .iter()
+        .map(|summary| format!("{}  {}", summary.name, summary.created_at.to_rfc3339()))
+        .collect();
+    items.push(CUSTOM_BACKUP_OPTION.to_string());
+    items
+}
+
+fn prompt_restore_backup_name(
+    summaries: &[BackupSummary],
+    prompter: &InteractivePrompter,
+) -> anyhow::Result<String> {
+    if summaries.is_empty() {
+        return prompter.require_text(None, "backup name");
+    }
+
+    let items = format_backup_selection_items(summaries);
+    let item_refs: Vec<&str> = items.iter().map(String::as_str).collect();
+    let selection = prompter.select_index("backup name", &item_refs, 0)?;
+
+    if selection < summaries.len() {
+        return Ok(summaries[selection].name.clone());
+    }
+
+    prompter.require_text(None, "backup name")
 }
 
 fn require_topic(topic: &str) -> anyhow::Result<String> {

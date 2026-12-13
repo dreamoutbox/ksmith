@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 pub const DEFAULT_BOOTSTRAP_SERVERS: &str = "localhost:9092";
 
 /// Default Kafka topic used when `KAFKA_TOPIC` is unset.
-pub const DEFAULT_KAFKA_TOPIC: &str = "dev-events";
+pub const DEFAULT_KAFKA_TOPIC: &str = "my-topic";
 
 /// Shared environment configuration for the dev producer and consumer examples.
 ///
@@ -16,7 +16,7 @@ pub const DEFAULT_KAFKA_TOPIC: &str = "dev-events";
 ///
 /// let config = KafkaEnvConfig::from_lookup(|_| None).unwrap();
 /// assert_eq!(config.bootstrap_servers, "localhost:9092");
-/// assert_eq!(config.topic, "dev-events");
+/// assert_eq!(config.topic, "my-topic");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KafkaEnvConfig {

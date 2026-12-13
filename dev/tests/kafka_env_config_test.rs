@@ -4,7 +4,7 @@ use ksmith_dev_examples::KafkaEnvConfig;
 fn defaults_without_env_vars() {
     let config = KafkaEnvConfig::from_lookup(|_| None).expect("default config should succeed");
     assert_eq!(config.bootstrap_servers, "localhost:9092");
-    assert_eq!(config.topic, "dev-events");
+    assert_eq!(config.topic, "my-topic");
     assert!(config.security_properties().is_empty());
     assert_eq!(
         config.rdkafka_properties(),

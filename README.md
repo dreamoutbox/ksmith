@@ -1,15 +1,30 @@
-# ksmith Local Dev Environment
+# ksmith
 
-Local development stack for exercising `ksmith` without external VPS instances:
-- `dev/docker-compose.dind.yml`: 3-node Docker-in-Docker Swarm (`swarm-manager`, `swarm-worker-1`, `swarm-worker-2`) with `./dev/workspace` mounted to `/workspace` in every node.
-- `dev/docker-compose.rustfs.yml`: `rustfs/rustfs:latest` S3-compatible object store for OpenDAL backup/restore testing.
-- `dev/examples/`: Standalone `producer` and `consumer` example binaries (`ksmith-dev-examples`).
+Deploy and manage KRaft-mode Apache Kafka clusters on Docker Swarm (single-node and multi-node) from a single CLI:
 
-All commands below assume you run them from the repository root (`./`).
+- **Cluster & Node Lifecycle**: Initialize (`ksmith init`) and scale (`ksmith node add/remove`) KRaft-mode Kafka 4.4.x stacks on Docker Swarm, with optional split-horizon external listeners (`--external-addrs`).
+- **Security**: Automated TLS certificate generation and `SASL_SSL` (`SCRAM-SHA-512`) user management (`ksmith auth`).
+- **Kafka Operations**: Topic, partition, producer, consumer, and message inspection commands (`ksmith topic`, `ksmith partitions`, `ksmith producer`, `ksmith consumer`, `ksmith messages`).
+- **Backup & Restore**: OpenDAL-backed full or per-topic backups to local filesystem or S3-compatible storage (`ksmith backup create/list/get/restore`) with interactive restore selection.
+- **Shell Autocomplete**: Completion script generation for `bash`, `zsh`, `fish`, `powershell`, and `elvish` (`ksmith autocomplete`).
 
 ## Install `ksmith` Locally
 
-Build and install the `ksmith` CLI into your Cargo bin directory (`~/.cargo/bin/ksmith`):
+Option A: Download a prebuilt binary from GitHub Releases:
+
+```bash
+# Linux (x86_64)
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/dreamoutbox/ksmith/releases/latest/download/ksmith-x86_64-unknown-linux-gnu.tar.gz \
+  | tar -xz -C ~/.local/bin
+
+# macOS (Apple Silicon)
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/dreamoutbox/ksmith/releases/latest/download/ksmith-aarch64-apple-darwin.tar.gz \
+  | tar -xz -C ~/.local/bin
+```
+
+Option B: Build and install from source into `~/.cargo/bin/ksmith`:
 
 ```bash
 ./scripts/install.sh
@@ -39,6 +54,13 @@ ksmith autocomplete zsh > ~/.zsh/completions/_ksmith
 # Fish
 ksmith autocomplete fish > ~/.config/fish/completions/ksmith.fish
 ```
+
+## Local Dev Environment
+
+Local development stack for exercising `ksmith` without external VPS instances (run all commands from the repository root `./`):
+- `dev/docker-compose.dind.yml`: 3-node Docker-in-Docker Swarm (`swarm-manager`, `swarm-worker-1`, `swarm-worker-2`) with `./dev/workspace` mounted to `/workspace` in every node.
+- `dev/docker-compose.rustfs.yml`: `rustfs/rustfs:latest` S3-compatible object store for OpenDAL backup/restore testing.
+- `dev/examples/`: Standalone `producer` and `consumer` example binaries (`ksmith-dev-examples`).
 
 ## 1. Start DIND Swarm + rustfs
 
@@ -115,7 +137,7 @@ ksmith backup restore
 
 ## 4. Run Example Producer and Consumer
 
-Plaintext defaults (`BOOTSTRAP_SERVERS=localhost:9092`, `KAFKA_TOPIC=dev-events`):
+Plaintext defaults (`BOOTSTRAP_SERVERS=localhost:9092`, `KAFKA_TOPIC=my-topic`):
 
 ```bash
 BOOTSTRAP_SERVERS=localhost:19092 cargo run -p ksmith-dev-examples --example producer
@@ -134,13 +156,13 @@ export KAFKA_SASL_PASSWORD=devadminpass
 ```
 
 ```bash
-cargo run -p ksmith-dev-examples --example producer -- --topic="dev-events" "hello over sasl_ssl"
+cargo run -p ksmith-dev-examples --example producer -- --topic="my-topic" "hello over sasl_ssl"
 
-cargo run -p ksmith-dev-examples --example consumer -- --topic="dev-events" --max-messages=1 --timeout-secs=10
+cargo run -p ksmith-dev-examples --example consumer -- --topic="my-topic" --max-messages=1 --timeout-secs=10
 ```
 
 Example CLI arguments (each also supports an env var fallback):
-- `--topic` / `KAFKA_TOPIC` (default `dev-events`)
+- `--topic` / `KAFKA_TOPIC` (default `my-topic`)
 - `<message>` positional arg / `KAFKA_MESSAGE` (producer only; default `"hello from ksmith dev producer"`)
 - `--max-messages` / `KAFKA_MAX_MESSAGES` (consumer only; default `1`)
 - `--timeout-secs` / `KAFKA_TIMEOUT_SECS` (consumer only; default `10`)

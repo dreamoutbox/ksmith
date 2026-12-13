@@ -56,7 +56,7 @@ fn build_producer(config: &KafkaEnvConfig) -> Result<FutureProducer> {
 /// # Example
 /// ```no_run
 /// # async fn example(producer: &rdkafka::producer::FutureProducer) -> anyhow::Result<()> {
-/// // send_message(producer, "dev-events", "hello").await?;
+/// // send_message(producer, "my-topic", "hello").await?;
 /// # Ok(())
 /// # }
 /// ```
