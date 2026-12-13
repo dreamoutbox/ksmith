@@ -55,22 +55,22 @@ ksmith/
 - Done when: `cargo test -p ksmith-config` passes; running `ksmith init` twice without
   `--force` is a clean error, not a crash.
 
-### Phase 2: Swarm bring-up (single + multi VPS) [STATUS: TODO]
+### Phase 2: Swarm bring-up (single + multi VPS) [STATUS: DONE]
 - Goal: `ksmith init` actually creates/joins a Docker Swarm and deploys the Kafka stack.
 - Tasks:
-  - [ ] `ksmith-swarm`: wraps `docker swarm init` / `join` via shell-out, idempotent
+  - [x] `ksmith-swarm`: wraps `docker swarm init` / `join` via shell-out, idempotent
         (detect already-in-swarm state)
-  - [ ] Branch stack generation on node count: 1 node → combined controller+broker;
+  - [x] Branch stack generation on node count: 1 node → combined controller+broker;
         ≥3 nodes → dedicated controller quorum (odd count) + broker services
-  - [ ] Generate KRaft `CLUSTER_ID`, controller quorum voters string, broker configs
-  - [ ] `docker stack deploy` the generated compose; health-check brokers come up
-  - [ ] Interactive mode: `ksmith init` with no flags prompts for node list/roles,
+  - [x] Generate KRaft `CLUSTER_ID`, controller quorum voters string, broker configs
+  - [x] `docker stack deploy` the generated compose; health-check brokers come up
+  - [x] Interactive mode: `ksmith init` with no flags prompts for node list/roles,
         then prints the fully-flagged equivalent command at the end
-  - [ ] `ksmith node add <host> [--role broker|controller]`: joins the swarm, deploys
+  - [x] `ksmith node add <host> [--role broker|controller]`: joins the swarm, deploys
         a new broker service; for `--role controller`, additionally calls the
         `AdminClient` equivalent of `kafka-metadata-quorum.sh add-controller` (live
         dynamic quorum reconfig — no bounce needed on 4.4.x with a dynamic quorum)
-  - [ ] `ksmith node remove <host>`: for a broker — trigger partition reassignment off
+  - [x] `ksmith node remove <host>`: for a broker — trigger partition reassignment off
         it first, then drain and remove from swarm; for a controller — call the
         `remove-controller` equivalent before removal; refuse removal if it would
         break quorum (e.g. dropping below 3 controllers) without `--force`

@@ -7,11 +7,14 @@ use tempfile::TempDir;
 fn ksmith_init_writes_config_and_errors_cleanly_on_second_run_without_force() {
     let dir = TempDir::new().expect("temp dir");
     let config_path = dir.path().join("ksmith.toml");
+    let stack_dir = dir.path().join("stack");
     let binary = env!("CARGO_BIN_EXE_ksmith");
 
     let first = Command::new(binary)
-        .args(["init", "--config"])
+        .args(["init", "--dry-run", "--config"])
         .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
         .output()
         .expect("failed to execute ksmith init");
 
@@ -21,13 +24,23 @@ fn ksmith_init_writes_config_and_errors_cleanly_on_second_run_without_force() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert!(config_path.exists(), "ksmith.toml should be created");
+    assert!(
+        stack_dir.join("kafka-stack.yml").exists(),
+        "kafka-stack.yml should be created"
+    );
+    assert!(
+        stack_dir.join("kafka-entrypoint.sh").exists(),
+        "kafka-entrypoint.sh should be created"
+    );
 
     let loaded = ClusterConfig::load(&config_path).expect("generated config should load cleanly");
     assert_eq!(loaded.cluster_name, "ksmith-cluster");
 
     let second = Command::new(binary)
-        .args(["init", "--config"])
+        .args(["init", "--dry-run", "--config"])
         .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
         .output()
         .expect("failed to execute second ksmith init");
 
@@ -49,8 +62,10 @@ fn ksmith_init_writes_config_and_errors_cleanly_on_second_run_without_force() {
     assert_eq!(after_failed.cluster_id, loaded.cluster_id);
 
     let forced = Command::new(binary)
-        .args(["init", "--config"])
+        .args(["init", "--dry-run", "--config"])
         .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
         .arg("--force")
         .output()
         .expect("failed to execute ksmith init --force");
