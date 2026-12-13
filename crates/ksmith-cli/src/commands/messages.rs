@@ -11,6 +11,9 @@ use ksmith_auth::build_tail_properties;
 use ksmith_config::ClusterConfig;
 use serde::Serialize;
 
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
+
 const DEFAULT_CONFIG_PATH: &str = "./ksmith.toml";
 const DEFAULT_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_PARTITION: i32 = 0;
@@ -40,8 +43,8 @@ impl OutputFormat {
 /// Arguments for `ksmith messages`.
 #[derive(Debug, Args)]
 pub struct MessagesArgs {
-    /// Name of the topic to inspect.
-    pub topic: String,
+    /// Name of the topic to inspect (prompted when omitted in a TTY).
+    pub topic: Option<String>,
 
     /// Optional partition index (defaults to 0 when `--from-offset` is specified).
     pub partition: Option<i32>,
@@ -96,9 +99,15 @@ struct JsonMessage<'a> {
 ///
 /// - `args`: parsed CLI arguments specifying topic, optional partition/offset, limit, timeout, and output format.
 pub async fn run(args: MessagesArgs) -> anyhow::Result<()> {
-    let cluster = ClusterConfig::load(&args.config)?;
-    let tail = build_messages_tail(&cluster, &args)?;
-    let format = OutputFormat::from_json_flag(args.json);
+    let prompter = InteractivePrompter::from_stdio();
+    let topic = prompter.require_text(args.topic.as_deref(), "topic name")?;
+
+    let mut resolved_args = args;
+    resolved_args.topic = Some(topic.clone());
+
+    let cluster = ClusterConfig::load(&resolved_args.config)?;
+    let tail = build_messages_tail(&cluster, &resolved_args)?;
+    let format = OutputFormat::from_json_flag(resolved_args.json);
     let mut stream = tail.stream().await?;
 
     while let Some(item) = stream.next().await {
@@ -109,7 +118,25 @@ pub async fn run(args: MessagesArgs) -> anyhow::Result<()> {
         }
     }
 
+    format_messages_echo(&resolved_args, &topic)
+        .print_if_interactive(prompter.is_interactive() && !resolved_args.json);
     Ok(())
+}
+
+/// Builds the fully-flagged equivalent `ksmith messages` command with applied defaults.
+pub fn format_messages_echo(args: &MessagesArgs, topic: &str) -> CommandEcho {
+    let mut echo = CommandEcho::new(&["messages"]).arg(topic);
+    if args.partition.is_some() || args.from_offset.is_some() {
+        let partition = args.partition.unwrap_or(DEFAULT_PARTITION);
+        let offset = args.from_offset.unwrap_or(DEFAULT_OFFSET);
+        echo = echo.arg(partition).flag("--from-offset", offset);
+    }
+
+    echo.optional_flag("--limit", args.limit)
+        .flag("--timeout-secs", args.timeout_secs)
+        .bool_flag("--json", args.json)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
 }
 
 /// Builds a strictly non-committing [`KafkaTail`] configured from cluster settings and CLI args.
@@ -130,7 +157,8 @@ pub fn build_messages_tail(
     cluster: &ClusterConfig,
     args: &MessagesArgs,
 ) -> anyhow::Result<KafkaTail> {
-    if args.topic.trim().is_empty() {
+    let topic = args.topic.as_deref().unwrap_or("").trim();
+    if topic.is_empty() {
         bail!("topic name must not be empty");
     }
     if let Some(partition) = args.partition
@@ -154,9 +182,9 @@ pub fn build_messages_tail(
     let mut tail = if args.partition.is_some() || args.from_offset.is_some() {
         let partition = args.partition.unwrap_or(DEFAULT_PARTITION);
         let offset = args.from_offset.unwrap_or(DEFAULT_OFFSET);
-        KafkaTail::from_offset(bootstrap, &args.topic, partition, offset)
+        KafkaTail::from_offset(bootstrap, topic, partition, offset)
     } else {
-        KafkaTail::from_beginning(bootstrap, &args.topic)
+        KafkaTail::from_beginning(bootstrap, topic)
     };
 
     tail = tail

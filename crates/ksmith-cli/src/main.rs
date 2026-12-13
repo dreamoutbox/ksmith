@@ -1,8 +1,5 @@
-mod cli;
-mod commands;
-mod prompt;
-
 use clap::Parser;
+use ksmith_cli::{cli, commands};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]

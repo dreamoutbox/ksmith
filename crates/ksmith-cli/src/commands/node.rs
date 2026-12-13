@@ -4,6 +4,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use ksmith_config::{ClusterConfig, NodeRole};
 use ksmith_swarm::{ShellCommandRunner, add_node, remove_node};
 
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
+
 const DEFAULT_STACK_DIR: &str = "./ksmith-stack";
 
 /// Node roles valid when scaling a running cluster.
@@ -44,12 +47,12 @@ pub enum NodeCommand {
 /// Arguments for `ksmith node add`.
 #[derive(Debug, Args)]
 pub struct NodeAddArgs {
-    /// Hostname or IP address of the node to join.
-    pub host: String,
+    /// Hostname or IP address of the node to join (prompted when omitted in a TTY).
+    pub host: Option<String>,
 
-    /// Cluster role assigned to the new node.
-    #[arg(long, value_enum, default_value_t = NodeRoleArg::Broker)]
-    pub role: NodeRoleArg,
+    /// Cluster role assigned to the new node (defaults to `broker`).
+    #[arg(long, value_enum)]
+    pub role: Option<NodeRoleArg>,
 
     /// Path to `ksmith.toml`.
     #[arg(long, default_value = "./ksmith.toml")]
@@ -67,8 +70,8 @@ pub struct NodeAddArgs {
 /// Arguments for `ksmith node remove`.
 #[derive(Debug, Args)]
 pub struct NodeRemoveArgs {
-    /// Hostname or IP address of the node to remove.
-    pub host: String,
+    /// Hostname or IP address of the node to remove (prompted when omitted in a TTY).
+    pub host: Option<String>,
 
     /// Allow removing a controller even if quorum drops below 3 or becomes even.
     #[arg(long, default_value_t = false)]
@@ -99,8 +102,8 @@ pub struct NodeRemoveArgs {
 ///
 /// run(NodeArgs {
 ///     command: NodeCommand::Add(NodeAddArgs {
-///         host: "vps-4".to_string(),
-///         role: NodeRoleArg::Broker,
+///         host: Some("vps-4".to_string()),
+///         role: Some(NodeRoleArg::Broker),
 ///         config: PathBuf::from("./ksmith.toml"),
 ///         stack_dir: PathBuf::from("./ksmith-stack"),
 ///         dry_run: true,
@@ -117,15 +120,25 @@ pub async fn run(args: NodeArgs) -> anyhow::Result<()> {
 }
 
 async fn run_add(args: NodeAddArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let host = prompter.require_text(args.host.as_deref(), "node host")?;
+    let role_arg = match args.role {
+        Some(role) => role,
+        None => match prompter.select_index("Node role", &["broker", "controller"], 0)? {
+            0 => NodeRoleArg::Broker,
+            _ => NodeRoleArg::Controller,
+        },
+    };
+    let role: NodeRole = role_arg.into();
+
     let mut config = ClusterConfig::load(&args.config)?;
     let runner = ShellCommandRunner;
-    let role: NodeRole = args.role.into();
 
     add_node(
         &mut config,
         &runner,
         &args.stack_dir,
-        &args.host,
+        &host,
         role,
         args.dry_run,
     )
@@ -138,13 +151,17 @@ async fn run_add(args: NodeAddArgs) -> anyhow::Result<()> {
     println!(
         "{} node '{}' as {}",
         if args.dry_run { "Validated addition of" } else { "Added" },
-        args.host,
+        host,
         role
     );
+    format_node_add_echo(&args, &host, role).print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
 async fn run_remove(args: NodeRemoveArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let host = prompter.require_text(args.host.as_deref(), "node host")?;
+
     let mut config = ClusterConfig::load(&args.config)?;
     let runner = ShellCommandRunner;
 
@@ -152,7 +169,7 @@ async fn run_remove(args: NodeRemoveArgs) -> anyhow::Result<()> {
         &mut config,
         &runner,
         &args.stack_dir,
-        &args.host,
+        &host,
         args.force,
         args.dry_run,
     )
@@ -165,7 +182,28 @@ async fn run_remove(args: NodeRemoveArgs) -> anyhow::Result<()> {
     println!(
         "{} node '{}'",
         if args.dry_run { "Validated removal of" } else { "Removed" },
-        args.host
+        host
     );
+    format_node_remove_echo(&args, &host).print_if_interactive(prompter.is_interactive());
     Ok(())
+}
+
+/// Builds the fully-flagged equivalent `ksmith node add` command.
+pub fn format_node_add_echo(args: &NodeAddArgs, host: &str, role: NodeRole) -> CommandEcho {
+    CommandEcho::new(&["node", "add"])
+        .arg(host)
+        .flag("--role", role)
+        .path_flag("--config", &args.config)
+        .path_flag("--stack-dir", &args.stack_dir)
+        .bool_flag("--dry-run", args.dry_run)
+}
+
+/// Builds the fully-flagged equivalent `ksmith node remove` command.
+pub fn format_node_remove_echo(args: &NodeRemoveArgs, host: &str) -> CommandEcho {
+    CommandEcho::new(&["node", "remove"])
+        .arg(host)
+        .bool_flag("--force", args.force)
+        .path_flag("--config", &args.config)
+        .path_flag("--stack-dir", &args.stack_dir)
+        .bool_flag("--dry-run", args.dry_run)
 }

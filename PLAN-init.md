@@ -191,14 +191,14 @@ ksmith/
   that `ksmith init` (pointed at it) can deploy Kafka onto; example producer/consumer
   round-trip a message against it; S3 backend backup/restore works against rustfs.
 
-### Phase 12: Interactive-mode polish across all commands [STATUS: TODO]
+### Phase 12: Interactive-mode polish across all commands [STATUS: DONE]
 - Goal: every command, invoked with no/insufficient args, prompts and then echoes the
   equivalent full command.
 - Tasks:
-  - [ ] Shared prompt helper in `ksmith-cli` so each command doesn't hand-roll this
-  - [ ] Audit every subcommand (`init`, `topic *`, `producer`, `consumer`, `backup *`,
+  - [x] Shared prompt helper in `ksmith-cli` so each command doesn't hand-roll this
+  - [x] Audit every subcommand (`init`, `topic *`, `producer`, `consumer`, `backup *`,
         `partitions get`, `messages`) for missing-arg prompting
-  - [ ] Echoed command includes all defaults actually applied (not just user input)
+  - [x] Echoed command includes all defaults actually applied (not just user input)
 - Done when: running every listed subcommand bare, in a terminal, completes via
   prompts and prints a copy-pasteable fully-flagged command.
 

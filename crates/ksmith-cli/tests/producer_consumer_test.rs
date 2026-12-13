@@ -1,18 +1,10 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-#[allow(dead_code)]
-#[path = "../src/commands/consumer.rs"]
-mod consumer;
-
-#[allow(dead_code)]
-#[path = "../src/commands/producer.rs"]
-mod producer;
-
-use consumer::{
+use ksmith_cli::commands::consumer::{
     ConsumerArgs, ConsumerStartMode, format_consumer_equivalent_command, resolve_consumer_mode,
 };
-use producer::{
+use ksmith_cli::commands::producer::{
     ProducerArgs, ProducerInputMode, format_producer_equivalent_command, resolve_input_mode,
 };
 

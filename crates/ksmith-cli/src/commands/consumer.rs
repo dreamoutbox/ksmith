@@ -1,14 +1,16 @@
-use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::bail;
 use clap::Args;
-use dialoguer::{Input, Select};
+use dialoguer::Input;
 use futures::StreamExt;
 use kafka_tail::{KafkaTail, TailError, TailMessage};
 use ksmith_auth::build_tail_properties;
 use ksmith_config::ClusterConfig;
+
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
 
 const DEFAULT_START_PARTITION: i32 = 0;
 
@@ -163,49 +165,36 @@ pub fn format_consumer_equivalent_command(
     topic: &str,
     mode: &ConsumerStartMode,
 ) -> String {
-    let mut parts = vec![
-        "ksmith consumer".to_string(),
-        format_cli_token(topic),
-    ];
+    let mut echo = CommandEcho::new(&["consumer"]).arg(topic);
 
     match mode {
-        ConsumerStartMode::Beginning => parts.push("--from-beginning".to_string()),
+        ConsumerStartMode::Beginning => echo = echo.bool_flag("--from-beginning", true),
         ConsumerStartMode::Offset { partition, offset } => {
-            parts.push(format!("--from-offset {offset}"));
-            parts.push(format!("--partition {partition}"));
+            echo = echo
+                .flag("--from-offset", offset)
+                .flag("--partition", partition);
         }
         ConsumerStartMode::Resume { group } => {
-            parts.push("--resume".to_string());
-            parts.push(format!("--group {}", format_cli_token(group)));
+            echo = echo.bool_flag("--resume", true).flag("--group", group);
         }
         ConsumerStartMode::Latest => {}
     }
 
-    if let Some(limit) = args.limit {
-        parts.push(format!("--limit {limit}"));
-    }
-    if let Some(timeout_secs) = args.timeout_secs {
-        parts.push(format!("--timeout-secs {timeout_secs}"));
-    }
-    if let Some(username) = &args.username {
-        parts.push(format!("--username {}", format_cli_token(username)));
-    }
-    parts.push(format!(
-        "--config {}",
-        format_cli_token(&args.config.display().to_string())
-    ));
-
-    parts.join(" ")
+    echo.optional_flag("--limit", args.limit)
+        .optional_flag("--timeout-secs", args.timeout_secs)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
+        .render()
 }
 
 /// Execute `ksmith consumer` to stream and print records from a Kafka topic.
 ///
 /// - `args`: parsed CLI arguments for the consumer subcommand.
 pub async fn run(args: ConsumerArgs) -> anyhow::Result<()> {
-    let interactive_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let prompter = InteractivePrompter::from_stdio();
     let prompted_topic = args.topic.is_none();
-    let topic = resolve_topic(args.topic.as_deref(), interactive_tty)?;
-    let mode = resolve_or_prompt_mode(&args, prompted_topic)?;
+    let topic = prompter.require_text(args.topic.as_deref(), "topic")?;
+    let mode = resolve_or_prompt_mode(&args, prompted_topic, &prompter)?;
 
     if prompted_topic {
         println!(
@@ -243,30 +232,10 @@ pub async fn run(args: ConsumerArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resolve_topic(topic: Option<&str>, interactive_tty: bool) -> anyhow::Result<String> {
-    if let Some(raw) = topic {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            bail!("topic must not be empty");
-        }
-        return Ok(trimmed.to_string());
-    }
-
-    if !interactive_tty {
-        bail!("topic is required in non-interactive mode");
-    }
-
-    let entered: String = Input::new().with_prompt("Topic").interact_text()?;
-    let trimmed = entered.trim();
-    if trimmed.is_empty() {
-        bail!("topic must not be empty");
-    }
-    Ok(trimmed.to_string())
-}
-
 fn resolve_or_prompt_mode(
     args: &ConsumerArgs,
     prompted_topic: bool,
+    prompter: &InteractivePrompter,
 ) -> anyhow::Result<ConsumerStartMode> {
     let has_mode_flags = args.from_beginning
         || args.from_offset.is_some()
@@ -274,13 +243,13 @@ fn resolve_or_prompt_mode(
         || args.group.is_some()
         || args.partition.is_some();
 
-    if prompted_topic && !has_mode_flags {
-        return prompt_consumer_mode();
+    if prompted_topic && !has_mode_flags && prompter.is_interactive() {
+        return prompt_consumer_mode(prompter);
     }
     resolve_consumer_mode(args)
 }
 
-fn prompt_consumer_mode() -> anyhow::Result<ConsumerStartMode> {
+fn prompt_consumer_mode(prompter: &InteractivePrompter) -> anyhow::Result<ConsumerStartMode> {
     let choices = [
         (ConsumerModeChoice::Latest, "Latest (only new messages)"),
         (
@@ -298,17 +267,13 @@ fn prompt_consumer_mode() -> anyhow::Result<ConsumerStartMode> {
     ];
     let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
 
-    let selection = Select::new()
-        .with_prompt("Start offset mode")
-        .items(&labels)
-        .default(0)
-        .interact()?;
+    let selection = prompter.select_index("Start offset mode", &labels, 0)?;
 
     match choices[selection].0 {
         ConsumerModeChoice::Latest => Ok(ConsumerStartMode::Latest),
         ConsumerModeChoice::Beginning => Ok(ConsumerStartMode::Beginning),
         ConsumerModeChoice::Offset => prompt_offset_mode(),
-        ConsumerModeChoice::Resume => prompt_resume_mode(),
+        ConsumerModeChoice::Resume => prompt_resume_mode(prompter),
     }
 }
 
@@ -332,17 +297,9 @@ fn prompt_offset_mode() -> anyhow::Result<ConsumerStartMode> {
     Ok(ConsumerStartMode::Offset { partition, offset })
 }
 
-fn prompt_resume_mode() -> anyhow::Result<ConsumerStartMode> {
-    let group: String = Input::new()
-        .with_prompt("Consumer group")
-        .interact_text()?;
-    let trimmed = group.trim();
-    if trimmed.is_empty() {
-        bail!("consumer group must not be empty");
-    }
-    Ok(ConsumerStartMode::Resume {
-        group: trimmed.to_string(),
-    })
+fn prompt_resume_mode(prompter: &InteractivePrompter) -> anyhow::Result<ConsumerStartMode> {
+    let group = prompter.require_text(None, "Consumer group")?;
+    Ok(ConsumerStartMode::Resume { group })
 }
 
 fn build_kafka_tail(bootstrap: &str, topic: &str, mode: &ConsumerStartMode) -> KafkaTail {
@@ -372,16 +329,4 @@ fn format_tail_message(message: &TailMessage) -> String {
             message.partition, message.offset, payload
         ),
     }
-}
-
-fn format_cli_token(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=@,".contains(ch))
-    {
-        return value.to_string();
-    }
-    let escaped = value.replace('\'', "'\\''");
-    format!("'{escaped}'")
 }

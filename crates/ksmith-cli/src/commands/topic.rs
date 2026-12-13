@@ -9,6 +9,9 @@ use ksmith_admin::{
 use ksmith_auth::build_rdkafka_client_config;
 use ksmith_config::ClusterConfig;
 
+use crate::command_echo::CommandEcho;
+use crate::prompt::InteractivePrompter;
+
 /// Arguments for `ksmith topic`.
 #[derive(Debug, Args)]
 pub struct TopicArgs {
@@ -31,8 +34,8 @@ pub enum TopicCommand {
 /// Arguments for `ksmith topic create`.
 #[derive(Debug, Args)]
 pub struct CreateTopicArgs {
-    /// Name of the topic to create.
-    pub name: String,
+    /// Name of the topic to create (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Number of partitions (defaults to cluster config or 1 on single-broker clusters).
     #[arg(long)]
@@ -62,8 +65,8 @@ pub struct CreateTopicArgs {
 /// Arguments for `ksmith topic get`.
 #[derive(Debug, Args)]
 pub struct GetTopicArgs {
-    /// Name of the topic to describe.
-    pub name: String,
+    /// Name of the topic to describe (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Emit topic description as pretty-printed JSON.
     #[arg(long, default_value_t = false)]
@@ -85,8 +88,8 @@ pub struct GetTopicArgs {
 /// Arguments for `ksmith topic delete`.
 #[derive(Debug, Args)]
 pub struct DeleteTopicArgs {
-    /// Name of the topic to delete.
-    pub name: String,
+    /// Name of the topic to delete (prompted when omitted in a TTY).
+    pub name: Option<String>,
 
     /// Path to the cluster configuration file.
     #[arg(long, default_value = "./ksmith.toml")]
@@ -113,7 +116,7 @@ pub struct DeleteTopicArgs {
 ///
 /// run(TopicArgs {
 ///     command: TopicCommand::Delete(DeleteTopicArgs {
-///         name: "events".to_string(),
+///         name: Some("events".to_string()),
 ///         config: PathBuf::from("./ksmith.toml"),
 ///         username: None,
 ///         password: None,
@@ -169,6 +172,8 @@ fn format_topic_description(desc: &TopicDescription) -> String {
 }
 
 async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "topic name")?;
     let (cluster, admin) = load_cluster_and_admin(
         &args.config,
         args.username.as_deref(),
@@ -179,7 +184,7 @@ async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
         resolve_topic_defaults(&cluster, args.partitions, args.replication_factor);
 
     let spec = TopicSpec {
-        name: args.name,
+        name: name.clone(),
         partitions,
         replication_factor,
         configs,
@@ -190,33 +195,78 @@ async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
         "Created topic '{}' (partitions={}, replication_factor={})",
         spec.name, spec.partitions, spec.replication_factor
     );
+    format_topic_create_echo(&args, &name, partitions, replication_factor)
+        .print_if_interactive(prompter.is_interactive());
     Ok(())
 }
 
 async fn run_get(args: GetTopicArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "topic name")?;
     let (_, admin) = load_cluster_and_admin(
         &args.config,
         args.username.as_deref(),
         args.password.as_deref(),
     )?;
-    let description = admin.describe_topic(&args.name).await?;
+    let description = admin.describe_topic(&name).await?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&description)?);
-        return Ok(());
+    } else {
+        println!("{}", format_topic_description(&description));
     }
 
-    println!("{}", format_topic_description(&description));
+    format_topic_get_echo(&args, &name).print_if_interactive(prompter.is_interactive() && !args.json);
     Ok(())
 }
 
 async fn run_delete(args: DeleteTopicArgs) -> anyhow::Result<()> {
+    let prompter = InteractivePrompter::from_stdio();
+    let name = prompter.require_text(args.name.as_deref(), "topic name")?;
     let (_, admin) = load_cluster_and_admin(
         &args.config,
         args.username.as_deref(),
         args.password.as_deref(),
     )?;
-    admin.delete_topic(&args.name).await?;
-    println!("Deleted topic '{}'", args.name);
+    admin.delete_topic(&name).await?;
+    println!("Deleted topic '{}'", name);
+    format_topic_delete_echo(&args, &name).print_if_interactive(prompter.is_interactive());
     Ok(())
+}
+
+/// Builds the fully-flagged equivalent `ksmith topic create` command with applied defaults.
+pub fn format_topic_create_echo(
+    args: &CreateTopicArgs,
+    name: &str,
+    partitions: i32,
+    replication_factor: i32,
+) -> CommandEcho {
+    let mut echo = CommandEcho::new(&["topic", "create"])
+        .arg(name)
+        .flag("--partitions", partitions)
+        .flag("--replication-factor", replication_factor);
+
+    for entry in &args.config_entries {
+        echo = echo.flag("--config-entry", entry);
+    }
+
+    echo.optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith topic get` command.
+pub fn format_topic_get_echo(args: &GetTopicArgs, name: &str) -> CommandEcho {
+    CommandEcho::new(&["topic", "get"])
+        .arg(name)
+        .bool_flag("--json", args.json)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
+}
+
+/// Builds the fully-flagged equivalent `ksmith topic delete` command.
+pub fn format_topic_delete_echo(args: &DeleteTopicArgs, name: &str) -> CommandEcho {
+    CommandEcho::new(&["topic", "delete"])
+        .arg(name)
+        .optional_flag("--username", args.username.as_deref())
+        .path_flag("--config", &args.config)
 }
