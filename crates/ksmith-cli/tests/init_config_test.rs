@@ -124,3 +124,53 @@ fn ksmith_init_enable_auth_generates_certs_and_sasl_ssl_stack_without_storing_pa
     let compose = std::fs::read_to_string(stack_dir.join("kafka-stack.yml")).expect("read stack");
     assert!(compose.contains("SASL_SSL://0.0.0.0:9092"));
 }
+
+#[test]
+fn ksmith_init_backup_schedule_persists_cron_and_rejects_invalid_expression() {
+    let dir = TempDir::new().expect("temp dir");
+    let config_path = dir.path().join("ksmith.toml");
+    let stack_dir = dir.path().join("stack");
+    let binary = env!("CARGO_BIN_EXE_ksmith");
+
+    let bad = Command::new(binary)
+        .args([
+            "init",
+            "--dry-run",
+            "--backup-schedule",
+            "not-a-cron",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
+        .output()
+        .expect("execute ksmith init bad cron");
+    assert!(!bad.status.success(), "invalid cron must fail");
+    assert!(!config_path.exists(), "invalid cron must not write config");
+
+    let ok = Command::new(binary)
+        .args([
+            "init",
+            "--dry-run",
+            "--backup-schedule",
+            "0 3 * * *",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg("--stack-dir")
+        .arg(&stack_dir)
+        .output()
+        .expect("execute ksmith init valid cron");
+    assert!(
+        ok.status.success(),
+        "valid cron should succeed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let loaded = ClusterConfig::load(&config_path).expect("load config");
+    assert_eq!(loaded.backup.schedule.as_deref(), Some("0 3 * * *"));
+
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("backup create --scope full --non-interactive"));
+    assert!(stdout.contains("# ksmith-backup:ksmith-cluster"));
+}

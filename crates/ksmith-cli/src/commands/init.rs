@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::Args;
 use dialoguer::{Input, Select};
-use ksmith_auth::{generate_cluster_certs, generate_password, SASL_PASSWORD_ENV};
+use ksmith_auth::{SASL_PASSWORD_ENV, generate_cluster_certs, generate_password};
+use ksmith_backup::{
+    SystemCrontabRunner, install_crontab_entry, render_crontab_entry, validate_cron_expression,
+};
 use ksmith_config::{
     ClusterConfig, NodeConfig, NodeRole, TopicDefaults, generate_cluster_id,
     validate_cluster_config,
@@ -76,6 +79,10 @@ pub struct InitArgs {
     /// Administrator SASL password (generated automatically if omitted).
     #[arg(long)]
     pub admin_password: Option<String>,
+
+    /// 5-field cron expression for unattended full backups (installed via `crontab`).
+    #[arg(long)]
+    pub backup_schedule: Option<String>,
 }
 
 /// Execute `ksmith init` to write `ksmith.toml`, generate stack files, and optionally deploy.
@@ -104,6 +111,7 @@ pub struct InitArgs {
 ///     cert_dir: None,
 ///     admin_user: None,
 ///     admin_password: None,
+///     backup_schedule: None,
 /// }).await?;
 /// # Ok(())
 /// # }
@@ -127,6 +135,7 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
 
     let mut config = build_cluster_config(&cluster_name, nodes_spec.as_deref())?;
     let generated_admin_pw = configure_auth(&mut config, &args)?;
+    configure_backup_schedule(&mut config, &args)?;
     config.save_if_absent(&args.config, args.force)?;
 
     let generated = generate_stack(&config)?;
@@ -136,8 +145,18 @@ pub async fn run(args: InitArgs) -> anyhow::Result<()> {
         deploy_cluster(&config, &args).await?;
     }
 
+    let installed_cron = apply_backup_schedule(&config, &args)?;
+
     println!("Initialized cluster config at {}", args.config.display());
     println!("Generated stack files in {}", args.stack_dir.display());
+    if let Some((entry, installed)) = installed_cron {
+        let label = if installed {
+            "Installed backup crontab entry"
+        } else {
+            "Generated backup crontab entry"
+        };
+        println!("{label}: {entry}");
+    }
     if config.auth.enabled {
         println!("Generated TLS certs in {}", config.auth.cert_dir.display());
         if let Some(pw) = generated_admin_pw {
@@ -189,6 +208,41 @@ fn configure_auth(config: &mut ClusterConfig, args: &InitArgs) -> anyhow::Result
     }
 
     Ok(Some(generate_password(24)))
+}
+
+fn configure_backup_schedule(config: &mut ClusterConfig, args: &InitArgs) -> anyhow::Result<()> {
+    let Some(expr) = &args.backup_schedule else {
+        return Ok(());
+    };
+
+    validate_cron_expression(expr)?;
+    config.backup.schedule = Some(expr.split_whitespace().collect::<Vec<_>>().join(" "));
+    Ok(())
+}
+
+fn apply_backup_schedule(
+    config: &ClusterConfig,
+    args: &InitArgs,
+) -> anyhow::Result<Option<(String, bool)>> {
+    let Some(expr) = &config.backup.schedule else {
+        return Ok(None);
+    };
+
+    let ksmith_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ksmith"));
+    if args.dry_run || args.no_deploy {
+        let entry = render_crontab_entry(&config.cluster_name, expr, &ksmith_bin, &args.config)?;
+        return Ok(Some((entry, false)));
+    }
+
+    let runner = SystemCrontabRunner;
+    let entry = install_crontab_entry(
+        &runner,
+        &config.cluster_name,
+        expr,
+        &ksmith_bin,
+        &args.config,
+    )?;
+    Ok(Some((entry, true)))
 }
 
 async fn deploy_cluster(config: &ClusterConfig, args: &InitArgs) -> anyhow::Result<()> {
@@ -364,6 +418,9 @@ fn format_equivalent_command(args: &InitArgs, config: &ClusterConfig) -> String 
         parts.push("--enable-auth".to_string());
         parts.push(format!("--cert-dir {}", config.auth.cert_dir.display()));
         parts.push(format!("--admin-user {}", config.auth.admin_user));
+    }
+    if let Some(schedule) = &config.backup.schedule {
+        parts.push(format!("--backup-schedule '{schedule}'"));
     }
 
     parts.join(" ")
