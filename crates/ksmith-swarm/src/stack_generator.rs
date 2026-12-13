@@ -16,6 +16,7 @@ pub const STACK_COMPOSE_FILENAME: &str = "kafka-stack.yml";
 pub const ENTRYPOINT_SCRIPT_FILENAME: &str = "kafka-entrypoint.sh";
 
 const CONTAINER_ENTRYPOINT_PATH: &str = "/usr/local/bin/kafka-entrypoint.sh";
+const CONTAINER_CERTS_DIR: &str = "/etc/kafka/certs";
 const KAFKA_DATA_DIR: &str = "/var/lib/kafka/data";
 const STACK_NETWORK_NAME: &str = "ksmith-net";
 const COMBINED_BROKER_ID_OFFSET: u32 = 1000;
@@ -390,25 +391,27 @@ fn build_single_node_service(
         &format!("{}:{}", node.host, node.controller_port),
         FormatMode::Standalone,
     );
+    let client_listener = client_listener_name(config);
     env.insert(
         "KAFKA_LISTENERS".to_string(),
         format!(
-            "PLAINTEXT://0.0.0.0:{},CONTROLLER://0.0.0.0:{}",
+            "{client_listener}://0.0.0.0:{},CONTROLLER://0.0.0.0:{}",
             node.broker_port, node.controller_port
         ),
     );
     env.insert(
         "KAFKA_ADVERTISED_LISTENERS".to_string(),
         format!(
-            "PLAINTEXT://{}:{},CONTROLLER://{}:{}",
+            "{client_listener}://{}:{},CONTROLLER://{}:{}",
             node.host, node.broker_port, node.host, node.controller_port
         ),
     );
     env.insert(
         "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
-        "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT".to_string(),
+        format!("CONTROLLER:PLAINTEXT,{client_listener}:{client_listener}"),
     );
     insert_broker_defaults(&mut env, config);
+    insert_auth_env(&mut env, config, true);
 
     compose_service(
         config,
@@ -419,6 +422,7 @@ fn build_single_node_service(
             format!("{0}:{0}", node.controller_port),
         ],
         volume_name,
+        config.auth.enabled,
         broker_healthcheck(node.broker_port),
     )
 }
@@ -453,6 +457,7 @@ fn build_controller_service(
         "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
         "CONTROLLER:PLAINTEXT".to_string(),
     );
+    insert_auth_env(&mut env, config, false);
 
     compose_service(
         config,
@@ -460,6 +465,7 @@ fn build_controller_service(
         env,
         vec![format!("{0}:{0}", node.controller_port)],
         volume_name,
+        false,
         controller_healthcheck(node.controller_port),
     )
 }
@@ -478,19 +484,21 @@ fn build_broker_service(
         bootstrap_servers,
         FormatMode::NoInitialControllers,
     );
+    let client_listener = client_listener_name(config);
     env.insert(
         "KAFKA_LISTENERS".to_string(),
-        format!("PLAINTEXT://0.0.0.0:{}", node.broker_port),
+        format!("{client_listener}://0.0.0.0:{}", node.broker_port),
     );
     env.insert(
         "KAFKA_ADVERTISED_LISTENERS".to_string(),
-        format!("PLAINTEXT://{}:{}", node.host, node.broker_port),
+        format!("{client_listener}://{}:{}", node.host, node.broker_port),
     );
     env.insert(
         "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP".to_string(),
-        "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT".to_string(),
+        format!("CONTROLLER:PLAINTEXT,{client_listener}:{client_listener}"),
     );
     insert_broker_defaults(&mut env, config);
+    insert_auth_env(&mut env, config, true);
 
     compose_service(
         config,
@@ -498,6 +506,7 @@ fn build_broker_service(
         env,
         vec![format!("{0}:{0}", node.broker_port)],
         volume_name,
+        config.auth.enabled,
         broker_healthcheck(node.broker_port),
     )
 }
@@ -532,13 +541,61 @@ fn base_environment(
     env
 }
 
+fn client_listener_name(config: &ClusterConfig) -> &'static str {
+    if config.auth.enabled {
+        "SASL_SSL"
+    } else {
+        "PLAINTEXT"
+    }
+}
+
+fn insert_auth_env(env: &mut BTreeMap<String, String>, config: &ClusterConfig, is_broker: bool) {
+    if !config.auth.enabled {
+        return;
+    }
+
+    env.insert("KSMITH_AUTH_ENABLED".to_string(), "true".to_string());
+    env.insert(
+        "KSMITH_ADMIN_USER".to_string(),
+        config.auth.admin_user.clone(),
+    );
+    env.insert(
+        "KSMITH_ADMIN_PASSWORD".to_string(),
+        "${KSMITH_SASL_PASSWORD:-}".to_string(),
+    );
+    env.insert(
+        "KAFKA_SASL_ENABLED_MECHANISMS".to_string(),
+        "SCRAM-SHA-512".to_string(),
+    );
+
+    if !is_broker {
+        return;
+    }
+
+    env.insert(
+        "KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL".to_string(),
+        "SCRAM-SHA-512".to_string(),
+    );
+    env.insert("KAFKA_SSL_KEYSTORE_TYPE".to_string(), "PEM".to_string());
+    env.insert(
+        "KAFKA_SSL_KEYSTORE_LOCATION".to_string(),
+        format!("{CONTAINER_CERTS_DIR}/broker.pem"),
+    );
+    env.insert("KAFKA_SSL_TRUSTSTORE_TYPE".to_string(), "PEM".to_string());
+    env.insert(
+        "KAFKA_SSL_TRUSTSTORE_LOCATION".to_string(),
+        format!("{CONTAINER_CERTS_DIR}/ca.crt"),
+    );
+    env.insert("KAFKA_SSL_CLIENT_AUTH".to_string(), "none".to_string());
+}
+
 fn insert_broker_defaults(env: &mut BTreeMap<String, String>, config: &ClusterConfig) {
     let rf = config.defaults.replication_factor.to_string();
     let min_isr = config.defaults.replication_factor.min(2).to_string();
 
     env.insert(
         "KAFKA_INTER_BROKER_LISTENER_NAME".to_string(),
-        "PLAINTEXT".to_string(),
+        client_listener_name(config).to_string(),
     );
     env.insert("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR".to_string(), rf.clone());
     env.insert(
@@ -559,18 +616,27 @@ fn compose_service(
     environment: BTreeMap<String, String>,
     ports: Vec<String>,
     volume_name: &str,
+    mount_certs: bool,
     healthcheck: ComposeHealthcheck,
 ) -> ComposeService {
+    let mut volumes = vec![
+        format!("./{ENTRYPOINT_SCRIPT_FILENAME}:{CONTAINER_ENTRYPOINT_PATH}:ro"),
+        format!("{volume_name}:{KAFKA_DATA_DIR}"),
+    ];
+    if mount_certs {
+        volumes.push(format!(
+            "{}:{CONTAINER_CERTS_DIR}:ro",
+            config.auth.cert_dir.display()
+        ));
+    }
+
     ComposeService {
         image: config.kafka_image.clone(),
         hostname: hostname.to_string(),
         entrypoint: vec![CONTAINER_ENTRYPOINT_PATH.to_string()],
         environment,
         ports,
-        volumes: vec![
-            format!("./{ENTRYPOINT_SCRIPT_FILENAME}:{CONTAINER_ENTRYPOINT_PATH}:ro"),
-            format!("{volume_name}:{KAFKA_DATA_DIR}"),
-        ],
+        volumes,
         networks: vec![STACK_NETWORK_NAME.to_string()],
         healthcheck,
         deploy: ComposeDeploy {
@@ -642,12 +708,41 @@ num.partitions=${KAFKA_NUM_PARTITIONS:-1}
 EOF
 fi
 
+if [ "${KSMITH_AUTH_ENABLED:-false}" = "true" ]; then
+  cat <<EOF >> "$CONF_FILE"
+sasl.enabled.mechanisms=${KAFKA_SASL_ENABLED_MECHANISMS:-SCRAM-SHA-512}
+EOF
+  if [ -n "${KAFKA_SSL_KEYSTORE_LOCATION:-}" ]; then
+    cat <<EOF >> "$CONF_FILE"
+sasl.mechanism.inter.broker.protocol=${KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL:-SCRAM-SHA-512}
+ssl.keystore.type=${KAFKA_SSL_KEYSTORE_TYPE:-PEM}
+ssl.keystore.location=${KAFKA_SSL_KEYSTORE_LOCATION}
+ssl.truststore.type=${KAFKA_SSL_TRUSTSTORE_TYPE:-PEM}
+ssl.truststore.location=${KAFKA_SSL_TRUSTSTORE_LOCATION}
+ssl.client.auth=${KAFKA_SSL_CLIENT_AUTH:-none}
+listener.name.sasl_ssl.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;
+EOF
+  fi
+fi
+
+if [ "${KSMITH_AUTH_ENABLED:-false}" = "true" ] && [ -n "${KSMITH_ADMIN_PASSWORD:-}" ]; then
+  SCRAM_ARG="SCRAM-SHA-512=[name=${KSMITH_ADMIN_USER:-admin},password=${KSMITH_ADMIN_PASSWORD}]"
+fi
+
 case "${KSMITH_FORMAT_MODE}" in
   standalone)
-    /opt/kafka/bin/kafka-storage.sh format --standalone -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --ignore-formatted
+    if [ -n "${SCRAM_ARG:-}" ]; then
+      /opt/kafka/bin/kafka-storage.sh format --standalone -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --add-scram "$SCRAM_ARG" --ignore-formatted
+    else
+      /opt/kafka/bin/kafka-storage.sh format --standalone -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --ignore-formatted
+    fi
     ;;
   initial-controllers)
-    /opt/kafka/bin/kafka-storage.sh format --initial-controllers "$KSMITH_INITIAL_CONTROLLERS" -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --ignore-formatted
+    if [ -n "${SCRAM_ARG:-}" ]; then
+      /opt/kafka/bin/kafka-storage.sh format --initial-controllers "$KSMITH_INITIAL_CONTROLLERS" -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --add-scram "$SCRAM_ARG" --ignore-formatted
+    else
+      /opt/kafka/bin/kafka-storage.sh format --initial-controllers "$KSMITH_INITIAL_CONTROLLERS" -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --ignore-formatted
+    fi
     ;;
   no-initial-controllers)
     /opt/kafka/bin/kafka-storage.sh format --no-initial-controllers -t "$KAFKA_CLUSTER_ID" -c "$CONF_FILE" --ignore-formatted

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use ksmith_admin::{KafkaAdmin, format_partitions_table};
+use ksmith_auth::build_rdkafka_client_config;
 use ksmith_config::ClusterConfig;
 
 /// Arguments for `ksmith partitions`.
@@ -32,6 +33,14 @@ pub struct GetPartitionsArgs {
     /// Path to the cluster configuration file.
     #[arg(long, default_value = "./ksmith.toml")]
     pub config: PathBuf,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
 }
 
 /// Execute `ksmith partitions` by inspecting partition metadata and watermarks.
@@ -51,6 +60,8 @@ pub struct GetPartitionsArgs {
 ///         name: "events".to_string(),
 ///         json: false,
 ///         config: PathBuf::from("./ksmith.toml"),
+///         username: None,
+///         password: None,
 ///     }),
 /// }).await?;
 /// # Ok(())
@@ -64,7 +75,12 @@ pub async fn run(args: PartitionsArgs) -> anyhow::Result<()> {
 
 async fn run_get(args: GetPartitionsArgs) -> anyhow::Result<()> {
     let cluster = ClusterConfig::load(&args.config)?;
-    let admin = KafkaAdmin::from_bootstrap_servers(&cluster.bootstrap_servers())?;
+    let client_cfg = build_rdkafka_client_config(
+        &cluster,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
+    let admin = KafkaAdmin::from_client_config(client_cfg)?;
     let partitions = admin.get_partitions(&args.name).await?;
 
     if args.json {

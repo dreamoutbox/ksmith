@@ -6,6 +6,7 @@ use clap::{Args, Subcommand};
 use ksmith_admin::{
     KafkaAdmin, TopicDescription, TopicSpec, format_partitions_table, resolve_topic_defaults,
 };
+use ksmith_auth::build_rdkafka_client_config;
 use ksmith_config::ClusterConfig;
 
 /// Arguments for `ksmith topic`.
@@ -48,6 +49,14 @@ pub struct CreateTopicArgs {
     /// Path to the cluster configuration file.
     #[arg(long, default_value = "./ksmith.toml")]
     pub config: PathBuf,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
 }
 
 /// Arguments for `ksmith topic get`.
@@ -63,6 +72,14 @@ pub struct GetTopicArgs {
     /// Path to the cluster configuration file.
     #[arg(long, default_value = "./ksmith.toml")]
     pub config: PathBuf,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
 }
 
 /// Arguments for `ksmith topic delete`.
@@ -74,6 +91,14 @@ pub struct DeleteTopicArgs {
     /// Path to the cluster configuration file.
     #[arg(long, default_value = "./ksmith.toml")]
     pub config: PathBuf,
+
+    /// SASL username (used when cluster auth is enabled; defaults to configured admin_user).
+    #[arg(long)]
+    pub username: Option<String>,
+
+    /// SASL password (falls back to `KSMITH_SASL_PASSWORD`).
+    #[arg(long)]
+    pub password: Option<String>,
 }
 
 /// Execute `ksmith topic` by dispatching the requested topic subcommand.
@@ -90,6 +115,8 @@ pub struct DeleteTopicArgs {
 ///     command: TopicCommand::Delete(DeleteTopicArgs {
 ///         name: "events".to_string(),
 ///         config: PathBuf::from("./ksmith.toml"),
+///         username: None,
+///         password: None,
 ///     }),
 /// }).await?;
 /// # Ok(())
@@ -103,9 +130,14 @@ pub async fn run(args: TopicArgs) -> anyhow::Result<()> {
     }
 }
 
-fn load_cluster_and_admin(config_path: &Path) -> anyhow::Result<(ClusterConfig, KafkaAdmin)> {
+fn load_cluster_and_admin(
+    config_path: &Path,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> anyhow::Result<(ClusterConfig, KafkaAdmin)> {
     let cluster = ClusterConfig::load(config_path)?;
-    let admin = KafkaAdmin::from_bootstrap_servers(&cluster.bootstrap_servers())?;
+    let client_cfg = build_rdkafka_client_config(&cluster, username, password)?;
+    let admin = KafkaAdmin::from_client_config(client_cfg)?;
     Ok((cluster, admin))
 }
 
@@ -137,7 +169,11 @@ fn format_topic_description(desc: &TopicDescription) -> String {
 }
 
 async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
-    let (cluster, admin) = load_cluster_and_admin(&args.config)?;
+    let (cluster, admin) = load_cluster_and_admin(
+        &args.config,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
     let configs = parse_config_entries(&args.config_entries)?;
     let (partitions, replication_factor) =
         resolve_topic_defaults(&cluster, args.partitions, args.replication_factor);
@@ -158,7 +194,11 @@ async fn run_create(args: CreateTopicArgs) -> anyhow::Result<()> {
 }
 
 async fn run_get(args: GetTopicArgs) -> anyhow::Result<()> {
-    let (_, admin) = load_cluster_and_admin(&args.config)?;
+    let (_, admin) = load_cluster_and_admin(
+        &args.config,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
     let description = admin.describe_topic(&args.name).await?;
 
     if args.json {
@@ -171,7 +211,11 @@ async fn run_get(args: GetTopicArgs) -> anyhow::Result<()> {
 }
 
 async fn run_delete(args: DeleteTopicArgs) -> anyhow::Result<()> {
-    let (_, admin) = load_cluster_and_admin(&args.config)?;
+    let (_, admin) = load_cluster_and_admin(
+        &args.config,
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
     admin.delete_topic(&args.name).await?;
     println!("Deleted topic '{}'", args.name);
     Ok(())
