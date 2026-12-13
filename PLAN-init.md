@@ -156,13 +156,13 @@ ksmith/
 - Done when: a full backup and a per-topic backup both produce a readable bundle in
   both local-fs and S3 (rustfs-simulated) targets; `backup list`/`get` reflect them.
 
-### Phase 9: Restore [STATUS: TODO]
+### Phase 9: Restore [STATUS: DONE]
 - Goal: `ksmith backup restore <name>` rebuilds topics + replays data.
 - Tasks:
-  - [ ] Recreate topics from `metadata.json` (partitions/RF/configs/ACLs) via
+  - [x] Recreate topics from `metadata.json` (partitions/RF/configs/ACLs) via
         `ksmith-admin`, skip-or-fail-clearly if topic already exists
-  - [ ] Replay messages per partition preserving key/value/headers/timestamp
-  - [ ] Optionally restore consumer-group offsets (flag-gated — explicit opt-in)
+  - [x] Replay messages per partition preserving key/value/headers/timestamp
+  - [x] Optionally restore consumer-group offsets (flag-gated — explicit opt-in)
 - Done when: destroying a topic and restoring from a prior backup reproduces the same
   partition count/config and all messages (verified via `ksmith messages`).
 

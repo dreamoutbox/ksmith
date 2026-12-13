@@ -29,6 +29,14 @@ pub enum BackupError {
     #[error("backup bundle '{0}' already exists")]
     AlreadyExists(String),
 
+    /// Target topic already exists during restore when `--skip-existing` is not set.
+    #[error("topic '{0}' already exists (pass --skip-existing to skip existing topics)")]
+    TopicAlreadyExists(String),
+
+    /// Base64 decoding of a stored key, payload, or header failed.
+    #[error("invalid base64 data in backup record: {0}")]
+    Base64(#[from] base64::DecodeError),
+
     /// Cluster configuration loading, validation, or serialization failed.
     #[error("config error: {0}")]
     Config(#[from] ksmith_config::ConfigError),
