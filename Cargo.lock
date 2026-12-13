@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-tail"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures",
  "rdkafka",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-admin"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ksmith-config",
  "rdkafka",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-auth"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "ksmith-config",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-backup"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-config"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-dev-examples"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "ksmith-swarm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "ksmith-config",
