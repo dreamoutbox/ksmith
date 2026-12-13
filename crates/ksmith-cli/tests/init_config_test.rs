@@ -337,4 +337,22 @@ fn global_config_flag_works_before_between_and_after_subcommands_and_allows_over
     };
     assert_eq!(list_args.config.to_string_lossy(), "./dev/workspace/ksmith.toml");
     assert!(list_args.json);
+
+    let env_config_path = dir.path().join("from_env.toml");
+    let env_stack_dir = dir.path().join("env-stack");
+    let env_output = Command::new(binary)
+        .env("KSMITH_CONFIG_PATH", &env_config_path)
+        .args(["init", "--dry-run", "--stack-dir"])
+        .arg(&env_stack_dir)
+        .output()
+        .expect("execute ksmith init --dry-run with KSMITH_CONFIG_PATH");
+    assert!(
+        env_output.status.success(),
+        "ksmith with KSMITH_CONFIG_PATH failed: {}",
+        String::from_utf8_lossy(&env_output.stderr)
+    );
+    assert!(
+        env_config_path.exists(),
+        "config written to KSMITH_CONFIG_PATH"
+    );
 }

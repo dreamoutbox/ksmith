@@ -7,12 +7,19 @@ Local development stack for exercising `ksmith` without external VPS instances:
 
 All commands below assume you run them from the repository root (`./`).
 
-## Dev CLI Alias
+## Install `ksmith` Locally
 
-Define a shell alias so you do not have to repeat `DOCKER_HOST` and `--config` on every command (`--config` is a global flag accepted before or after any subcommand):
+Build and install the `ksmith` CLI into your Cargo bin directory (`~/.cargo/bin/ksmith`):
 
 ```bash
-alias devksmith="DOCKER_HOST=tcp://localhost:2375 cargo run -p ksmith-cli -- --config ./dev/workspace/ksmith.toml"
+./scripts/install.sh
+```
+
+Export `DOCKER_HOST` and `KSMITH_CONFIG_PATH` in your current shell so `docker` and `ksmith` target the DIND Swarm and dev config without repeating `--config`:
+
+```bash
+export DOCKER_HOST=tcp://localhost:2375
+export KSMITH_CONFIG_PATH=./dev/workspace/ksmith.toml
 ```
 
 ## Shell Autocomplete
@@ -21,19 +28,17 @@ Generate shell completions with `ksmith autocomplete` (defaults to `$SHELL` when
 
 ```bash
 # Bash (current session)
-source <(cargo run -q -p ksmith-cli -- autocomplete bash)
+source <(ksmith autocomplete bash)
 
 # Bash (persistent)
-cargo run -q -p ksmith-cli -- autocomplete bash > ~/.local/share/bash-completion/completions/ksmith
+ksmith autocomplete bash > ~/.local/share/bash-completion/completions/ksmith
 
 # Zsh (ensure ~/.zsh/completions is in $fpath before compinit)
-cargo run -q -p ksmith-cli -- autocomplete zsh > ~/.zsh/completions/_ksmith
+ksmith autocomplete zsh > ~/.zsh/completions/_ksmith
 
 # Fish
-cargo run -q -p ksmith-cli -- autocomplete fish > ~/.config/fish/completions/ksmith.fish
+ksmith autocomplete fish > ~/.config/fish/completions/ksmith.fish
 ```
-
-If you installed `ksmith` (`cargo install --path crates/ksmith-cli`), replace `cargo run -q -p ksmith-cli --` with `ksmith`.
 
 ## 1. Start DIND Swarm + rustfs
 
@@ -64,7 +69,7 @@ To reset the Docker Swarm and clear all DIND volume data and generated files in 
 Write `ksmith.toml`, stack files, and certs into `dev/workspace/` (mounted at `/workspace` on all 3 Swarm nodes so you can inspect them directly in your IDE):
 
 ```bash
-devksmith init \
+ksmith init \
   --stack-dir ./dev/workspace/ksmith-stack \
   --cert-dir ./dev/workspace/ksmith-certs \
   --cluster-name dev-cluster \
@@ -102,10 +107,10 @@ Run backup and restore commands against the configured `rustfs` target (export `
 
 ```bash
 export KSMITH_SASL_PASSWORD=devadminpass
-devksmith topic list
-devksmith backup create
-devksmith backup list
-devksmith backup restore
+ksmith topic list
+ksmith backup create
+ksmith backup list
+ksmith backup restore
 ```
 
 ## 4. Run Example Producer and Consumer

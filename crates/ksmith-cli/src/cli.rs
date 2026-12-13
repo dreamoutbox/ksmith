@@ -48,6 +48,7 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
+        env = "KSMITH_CONFIG_PATH",
         default_value = DEFAULT_CONFIG_PATH,
         overrides_with = "config"
     )]
